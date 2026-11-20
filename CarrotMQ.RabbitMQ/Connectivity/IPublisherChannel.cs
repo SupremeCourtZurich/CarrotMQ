@@ -22,5 +22,6 @@ public interface IPublisherChannel : ICarrotChannel
     /// Thrown when the channel was closed while the message was being sent, or when the retry limit was reached
     /// (<see cref="RetryLimitExceededException" />).
     /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown when the channel is disposed before the publish completed.</exception>
     Task PublishAsync(CarrotMessage message, CancellationToken token);
 }
