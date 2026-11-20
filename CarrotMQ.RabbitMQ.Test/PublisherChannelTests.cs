@@ -58,6 +58,58 @@ public class PublisherChannelTests
             .ConfigureAwait(false);
     }
 
+    // The 1 h recovery interval rules out a second attempt by the one allowed loop, so the short wait cannot fail falsely.
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task ChannelClosedAgainWhileRecovering_OnlyOneRecoveryLoopRuns()
+    {
+        // Arrange
+        var connection = Substitute.For<IConnection>();
+        connection.IsOpen.Returns(true);
+        var channel = Substitute.For<IChannel>();
+        channel.IsOpen.Returns(true);
+        var attempts = 0;
+        connection.CreateChannelAsync(Arg.Any<CreateChannelOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1) return Task.FromResult(channel);
+
+                // Each recovery attempt fails and the broker closes the channel again, as a refused consume does.
+                channel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(null, new ShutdownEventArgs(ShutdownInitiator.Peer, 404, "NOT_FOUND"));
+                throw new OperationInterruptedException(new ShutdownEventArgs(ShutdownInitiator.Peer, 404, "NOT_FOUND"));
+            });
+        var publisherChannel = await PublisherChannel.CreateAsync(connection, TimeSpan.FromHours(1), new ProtocolSerializer(), NullLoggerFactory.Instance)
+            .ConfigureAwait(false);
+        channel.IsOpen.Returns(false);
+
+        // Act
+        channel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(null, new ShutdownEventArgs(ShutdownInitiator.Peer, 404, "NOT_FOUND"));
+        await Wait.UntilAsync(() => Volatile.Read(ref attempts) >= 2, "the first recovery attempt").ConfigureAwait(false);
+        await Task.Delay(200).ConfigureAwait(false);
+
+        // Assert
+        Assert.AreEqual(2, Volatile.Read(ref attempts));
+        await publisherChannel.DisposeAsync().ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task BrokerUnreachableWhileRecovering_Disposed_DisposeCompletesAndPublishFails()
+    {
+        // Arrange
+        await MakeBrokerUnreachableAsync().ConfigureAwait(false);
+        var publish = _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), CancellationToken.None);
+
+        // Act
+        var dispose = _channel.DisposeAsync().AsTask();
+
+        // Assert
+        await Wait.UntilAsync(() => dispose.IsCompleted && publish.IsCompleted, "dispose and the waiting publish complete during the outage")
+            .ConfigureAwait(false);
+        await dispose.ConfigureAwait(false);
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => publish).ConfigureAwait(false);
+    }
+
     [TestMethod]
     [Timeout(10_000)]
     public async Task BrokerUnreachableWhileRecovering_TokenCancelled_FailsAsUnreachable()
@@ -151,6 +203,128 @@ public class PublisherChannelTests
 
         // Assert
         await AssertClosedAsync(publish, PublishFailureReason.Unknown).ConfigureAwait(false);
+    }
+
+    // The client may race a publish against the close it is handling, so CarrotMQ must not hand it one.
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelShutdownReceived_PublishBeforeItReopens_IsNotHandedToTheClosedChannel()
+    {
+        // Arrange
+        using var cts = new CancellationTokenSource();
+        ClientClosesTheChannel();
+
+        // Act
+        var publish = _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), cts.Token);
+
+        // Assert
+        await VerifyBasicPublishAsync(0).ConfigureAwait(false);
+        cts.Cancel();
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelClosed_PublishWaits_IsSentOnceTheClientReopensTheChannel()
+    {
+        // Arrange
+        ClientClosesTheChannel();
+        var publish = _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), CancellationToken.None);
+        var sentWhileClosed = CountBasicPublishes();
+
+        // Act
+        ClientReopensTheChannel();
+
+        // Assert
+        await Wait.UntilAsync(() => publish.IsCompleted, "the waiting publish completes after the reopen").ConfigureAwait(false);
+        await publish.ConfigureAwait(false);
+        Assert.AreEqual(0, sentWhileClosed);
+        await VerifyBasicPublishAsync(1).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelClosed_TokenCancelledWhileWaitingForTheReopen_FailsAsUnreachable()
+    {
+        // Arrange
+        ClientClosesTheChannel();
+        using var cts = new CancellationTokenSource();
+        var publish = _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), cts.Token);
+
+        // Act
+        cts.Cancel();
+
+        // Assert
+        await Wait.UntilAsync(() => publish.IsCompleted, "the cancelled publish completes").ConfigureAwait(false);
+        await AssertCancelledAsync(publish, PublishFailureReason.Unreachable).ConfigureAwait(false);
+        await VerifyBasicPublishAsync(0).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelClosed_DisposedWhileWaitingForTheReopen_PublishFails()
+    {
+        // Arrange
+        ClientClosesTheChannel();
+        var publish = _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), CancellationToken.None);
+
+        // Act
+        await _channel.DisposeAsync().ConfigureAwait(false);
+
+        // Assert
+        await Wait.UntilAsync(() => publish.IsCompleted, "the waiting publish completes once the channel is disposed").ConfigureAwait(false);
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => publish).ConfigureAwait(false);
+        await VerifyBasicPublishAsync(0).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    public async Task ChannelCannotBeCreated_DoesNotSubscribeToTheConnection()
+    {
+        // Arrange
+        var connection = Substitute.For<IConnection>();
+        connection.CreateChannelAsync(Arg.Any<CreateChannelOptions>())
+            .Returns<Task<IChannel>>(_ => throw new BrokerUnreachableException(new InvalidOperationException("down")));
+
+        // Act
+        await Assert.ThrowsExactlyAsync<BrokerUnreachableException>(
+                () => PublisherChannel.CreateAsync(connection, TimeSpan.FromSeconds(2), new ProtocolSerializer(), NullLoggerFactory.Instance))
+            .ConfigureAwait(false);
+
+        // Assert
+        connection.DidNotReceive().RecoverySucceededAsync += Arg.Any<AsyncEventHandler<AsyncEventArgs>>();
+    }
+
+    // A close below 400 is left to the client's own recovery, which reopens the same channel.
+    private void ClientClosesTheChannel()
+    {
+        _rabbitChannel.IsOpen.Returns(false);
+        _rabbitChannel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(
+            _rabbitChannel,
+            new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+    }
+
+    private void ClientReopensTheChannel()
+    {
+        _rabbitChannel.IsOpen.Returns(true);
+        _connection.RecoverySucceededAsync += Raise.Event<AsyncEventHandler<AsyncEventArgs>>(_connection, AsyncEventArgs.Empty);
+    }
+
+    private int CountBasicPublishes()
+    {
+        return _rabbitChannel.ReceivedCalls()
+            .Count(c => string.Equals(c.GetMethodInfo().Name, nameof(IChannel.BasicPublishAsync), StringComparison.Ordinal));
+    }
+
+    private Task VerifyBasicPublishAsync(int times)
+    {
+        return _rabbitChannel.Received(times)
+            .BasicPublishAsync(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<bool>(),
+                Arg.Any<BasicProperties>(),
+                Arg.Any<ReadOnlyMemory<byte>>(),
+                Arg.Any<CancellationToken>())
+            .AsTask();
     }
 
     // The client still reports the channel open, then rejects the publish: the close arrived during it.
@@ -285,4 +459,57 @@ public class PublisherChannelTests
         Assert.AreEqual(appId.ToString(), _basicProperties.AppId);
     }
 
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task BrokerUnreachableWhileRecovering_DeclareExchange_WaitsForTheReopenInsteadOfFailing()
+    {
+        // Arrange
+        await MakeBrokerUnreachableAsync().ConfigureAwait(false);
+
+        // Act
+        var declare = _channel.DeclareExchangeAsync("exchange", "fanout", true, false);
+        MakeBrokerReachable();
+
+        // Assert
+        await declare.ConfigureAwait(false);
+        await _rabbitChannel.Received(1)
+            .ExchangeDeclareAsync(
+                "exchange",
+                "fanout",
+                Arg.Is(true),
+                Arg.Is(false),
+                Arg.Any<IDictionary<string, object?>?>(),
+                Arg.Any<bool>(),
+                Arg.Any<bool>(),
+                Arg.Any<CancellationToken>())
+            .ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task ChannelClosedByTheBrokerWhileTheConnectionIsOpen_TokenCancelledWhileWaitingForTheReopen_FailsWithAnUnknownReason()
+    {
+        // Arrange
+        var refusal = new ShutdownEventArgs(ShutdownInitiator.Peer, 404, "NOT_FOUND", 60, 40);
+        _connection.CreateChannelAsync(Arg.Any<CreateChannelOptions>(), Arg.Any<CancellationToken>())
+            .Returns<IChannel>(_ => throw new OperationInterruptedException(refusal));
+        _rabbitChannel.IsOpen.Returns(false);
+        _rabbitChannel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(null, refusal);
+        using var cts = new CancellationTokenSource();
+        var publish = _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), cts.Token);
+
+        try
+        {
+            // Act
+            cts.Cancel();
+
+            // Assert
+            await Wait.UntilAsync(() => publish.IsCompleted, "the cancelled publish completes").ConfigureAwait(false);
+            await AssertCancelledAsync(publish, PublishFailureReason.Unknown).ConfigureAwait(false);
+        }
+        finally
+        {
+            MakeBrokerReachable();
+        }
+    }
 }

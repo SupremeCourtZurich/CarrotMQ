@@ -99,7 +99,7 @@ A publish waits for the connection to recover, whether or not the process has co
 
 | When | Exception | `Reason` |
 |---|---|---|
-| The message's TTL expires | `OperationCanceledException` | The `InnerException` is a `PublishFailedException`: `Unreachable` while the connection is down or the channel is still being reopened, otherwise the cause of the last attempt (usually `Unknown`) |
+| The message's TTL expires | `OperationCanceledException` | The `InnerException` is a `PublishFailedException`: `Unreachable` while the connection is down or the channel is still being reopened after a lost connection, otherwise the cause of the last attempt (usually `Unknown`) |
 | `InitialConnectionTimeout` passes before the first connection | `PublishFailedException` | `Unreachable` |
 | The caller's `CancellationToken` is cancelled | `OperationCanceledException` | Same as for the TTL |
 
@@ -129,7 +129,7 @@ catch (Exception ex) when (ex is OperationCanceledException or PublishFailedExce
 
 ### When Publisher Confirms Are Disabled
 
-If you disable publisher confirms via `MessageProperties { PublisherConfirm = false }`, `RetryLimitExceededException` is never thrown for that message. The broker does not acknowledge the send, and CarrotMQ returns once the message is sent.
+If you disable publisher confirms via `MessageProperties { PublisherConfirm = false }`, `RetryLimitExceededException` is never thrown for that message. The broker does not acknowledge the send, and CarrotMQ returns once the message is sent. While the channel is closed, the publish waits for it to reopen, until the TTL or the `CancellationToken` ends the wait with the exceptions above.
 
 ---
 

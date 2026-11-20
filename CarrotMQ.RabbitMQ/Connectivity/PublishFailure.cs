@@ -47,14 +47,19 @@ internal static class PublishFailure
 
     /// <summary>
     /// The reason for a publish whose token fired on a channel: <see cref="PublishFailureReason.Unreachable" /> while the
-    /// connection is down or missing, or while the channel is closed and no other cause is known; otherwise
-    /// <paramref name="lastFailure" />.
+    /// connection is down or missing, or while the channel is closed by a lost connection or for an unknown cause;
+    /// otherwise <paramref name="lastFailure" />.
     /// </summary>
-    public static PublishFailureReason ReasonAtCancellation(IConnection? connection, bool channelOpen, PublishFailureReason lastFailure)
+    public static PublishFailureReason ReasonAtCancellation(
+        IConnection? connection,
+        bool channelOpen,
+        ShutdownEventArgs? lastClose,
+        PublishFailureReason lastFailure)
     {
         var reason = ReasonAtCancellation(connection, lastFailure);
+        if (channelOpen || reason != PublishFailureReason.Unknown) return reason;
 
-        return !channelOpen && reason == PublishFailureReason.Unknown ? PublishFailureReason.Unreachable : reason;
+        return lastClose == null ? PublishFailureReason.Unreachable : ReasonOf(lastClose);
     }
 
     public static OperationCanceledException Cancelled(CarrotHeader header, PublishFailureReason reason, OperationCanceledException cancellation, CancellationToken token)

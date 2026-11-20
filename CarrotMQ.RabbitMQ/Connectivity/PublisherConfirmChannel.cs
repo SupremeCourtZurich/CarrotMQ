@@ -144,7 +144,7 @@ internal class PublisherConfirmChannel : PublisherChannel
 
     private PublishFailureReason ReasonAtCancellation(PublishFailureReason lastFailure)
     {
-        return PublishFailure.ReasonAtCancellation(Connection, IsOpen, lastFailure);
+        return PublishFailure.ReasonAtCancellation(Connection, IsOpen, LastShutdownReason, lastFailure);
     }
 
     private async Task PublishAndWaitForConfirmAsync(CarrotMessage message, CancellationToken token)
@@ -184,6 +184,15 @@ internal class PublisherConfirmChannel : PublisherChannel
     private async Task PublishInternallyAsync(PublisherConfirmMessage confirmMessage)
     {
         if (confirmMessage.CancellationToken.IsCancellationRequested) return;
+
+        // A channel known to be closed is never handed a publish: the client might send it after its close-ok.
+        if (!IsOpen)
+        {
+            if (LastShutdownReason != null) PublishFailure.RecordClose(confirmMessage, LastShutdownReason);
+            _publishedOnClosedChannel.Enqueue(confirmMessage);
+
+            return;
+        }
 
         var channel = Channel ?? throw new ObjectDisposedException(nameof(PublisherConfirmChannel));
         var seqNo = await channel.GetNextPublishSequenceNumberAsync(confirmMessage.CancellationToken).ConfigureAwait(false);
@@ -367,6 +376,11 @@ internal class PublisherConfirmChannel : PublisherChannel
     {
         using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
 
+        // Drops parked messages whose publish already ended (cancelled, failed or disposed).
+        for (var n = _publishedOnClosedChannel.Count; n > 0 && _publishedOnClosedChannel.TryDequeue(out var queued); n--)
+        {
+            if (!queued.CompletionSource.Task.IsCompleted) _publishedOnClosedChannel.Enqueue(queued);
+        }
 
         // A channel that recovered by itself is not reopened here, so its unsent messages are not handed over.
         if (Channel is { IsOpen: true })
@@ -374,14 +388,6 @@ internal class PublisherConfirmChannel : PublisherChannel
             while (_publishedOnClosedChannel.TryDequeue(out var unsent))
             {
                 _republishQueue.Enqueue(unsent);
-            }
-        }
-        else
-        {
-            // Drops publishes already cancelled or failed while the channel stays closed.
-            for (var pending = _publishedOnClosedChannel.Count; pending > 0 && _publishedOnClosedChannel.TryDequeue(out var unsent); pending--)
-            {
-                if (!unsent.CompletionSource.Task.IsCompleted) _publishedOnClosedChannel.Enqueue(unsent);
             }
         }
 

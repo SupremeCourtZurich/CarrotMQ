@@ -308,7 +308,7 @@ public class PublisherConfirmChannelTests
         await Task.WhenAll(first, second).ConfigureAwait(false);
 
         // Assert
-        await VerifyBasicPublishAsync(4).ConfigureAwait(false);
+        await VerifyBasicPublishAsync(2).ConfigureAwait(false);
     }
 
     [TestMethod]
@@ -434,6 +434,21 @@ public class PublisherConfirmChannelTests
         }
     }
 
+    // The client may race a publish against the close it is handling, so CarrotMQ must not hand it one.
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelShutdownReceived_PublishBeforeItReopens_IsNotHandedToTheClosedChannel()
+    {
+        // Arrange
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+
+        // Act
+        _ = PublishOneAsync();
+
+        // Assert
+        await VerifyBasicPublishAsync(0).ConfigureAwait(false);
+    }
+
     [TestMethod]
     [Timeout(5_000)]
     public async Task ChannelRecoveredByTheClient_TimedOutMessagesRepublished_MultipleAckConfirmsThem()
@@ -472,6 +487,23 @@ public class PublisherConfirmChannelTests
         Task[] all = [.. outstanding, next];
         await Wait.UntilAsync(() => all.All(t => t.IsCompleted), "every message is confirmed").ConfigureAwait(false);
         await Task.WhenAll(all).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelClosed_DisposedWhileAMessageWaitsForTheReopen_PublishFails()
+    {
+        // Arrange
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        var publish = PublishOneAsync();
+
+        // Act
+        _disposed = true;
+        await _publisherConfirmChannel.DisposeAsync().ConfigureAwait(false);
+
+        // Assert
+        await Wait.UntilAsync(() => publish.IsCompleted, "the waiting publish completes once the channel is disposed").ConfigureAwait(false);
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => publish).ConfigureAwait(false);
     }
 
     [TestMethod]
@@ -905,6 +937,25 @@ public class PublisherConfirmChannelTests
         _channel.Received().ChannelShutdownAsync += Arg.Any<ShutdownAsyncEventHandler>();
         _channel.Received().BasicAcksAsync += Arg.Any<AckAsyncEventHandler>();
         _channel.Received().BasicNacksAsync += Arg.Any<NAckAsyncEventHandler>();
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelStaysClosed_CancelledPublish_IsDroppedFromTheQueue()
+    {
+        // Arrange
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        using var cts = new CancellationTokenSource();
+        var publish = PublishOneAsync(cts.Token);
+        await Wait.UntilAsync(() => _publisherConfirmChannel.PublishedOnClosedChannelCount == 1, "the publish is queued for the reopen").ConfigureAwait(false);
+        cts.Cancel();
+        await AssertCancelledAsync(publish, PublishFailureReason.Unreachable).ConfigureAwait(false);
+
+        // Act
+        await FireRepublishTimerEventAsync().ConfigureAwait(false);
+
+        // Assert
+        Assert.AreEqual(0, _publisherConfirmChannel.PublishedOnClosedChannelCount);
     }
 
     [TestMethod]
