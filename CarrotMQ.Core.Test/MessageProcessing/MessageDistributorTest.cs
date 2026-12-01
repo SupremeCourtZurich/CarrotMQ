@@ -10,7 +10,6 @@ using CarrotMQ.Core.Protocol;
 using CarrotMQ.Core.Serialization;
 using CarrotMQ.Core.Telemetry;
 using CarrotMQ.Core.Test.Helper;
-using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -21,7 +20,6 @@ namespace CarrotMQ.Core.Test.MessageProcessing;
 public class MessageDistributorTest
 {
     private static List<TestCommand> s_handledMessages = new();
-    private static TimeSpan s_handlerDelay;
     private static TaskCompletionSource<bool> s_handlerStarted = new();
     private readonly ICarrotSerializer _carrotSerializer = new DefaultCarrotSerializer();
 
@@ -141,40 +139,11 @@ public class MessageDistributorTest
     }
 
     [TestMethod]
-    [Timeout(10_000)]
-    public async Task HandlerTakesPartOfTheTtl_ResponseTokenFiresAtTheTtlCountedFromArrival()
-    {
-        // Arrange
-        const int ttl = 2_000;
-        s_handlerDelay = TimeSpan.FromMilliseconds(ttl * 0.6);
-        var (distributor, _, cancelledAtCall) = CreateDistributorWithResponseSenderSpy(waitForCancellation: true);
-        _handlerConfiguration.AddCommand<DelayCommandHandler, TestCommand, TestResponse>();
-        _dependencyInjector.CreateHandler<DelayCommandHandler, TestCommand, TestResponse>().Returns(new DelayCommandHandler());
-        var stopwatch = Stopwatch.StartNew();
-
-        // Act
-        await distributor.DistributeAsync(CreateRequest(ttl), CancellationToken.None).ConfigureAwait(false);
-
-        // Assert
-        Assert.IsFalse(cancelledAtCall(), "The response token was already cancelled when the response was sent.");
-        Assert.IsLessThan(ttl * 1.4, stopwatch.ElapsedMilliseconds, "The response token fired long after the TTL.");
-    }
-
-    [TestMethod]
     [Timeout(5_000)]
-    public async Task HandlerRunsPastTheTtl_ResponseIsDroppedWithAWarning()
+    public async Task HandlerRunsPastTheTtl_ResponseIsSentWithAnUncancelledToken()
     {
         // Arrange
-        var transport = Substitute.For<ITransport>();
-        CancellationToken sentWith = default;
-        transport.SendAsync(Arg.Any<CarrotMessage>(), Arg.Do<CancellationToken>(t => sentWith = t))
-            .Returns(ci => FailWhenCancelledAsync(ci.Arg<CancellationToken>()));
-        var logger = new ResponseSenderTest.ResponseSenderLogger();
-        var distributor = new MessageDistributor(
-            _dependencyInjector,
-            _handlerConfiguration,
-            new ResponseSender(transport, _carrotSerializer, Substitute.For<ICarrotMetricsRecorder>(), logger),
-            TestLoggerFactory.CreateLogger<MessageDistributor>());
+        var (distributor, _, cancelledAtCall) = CreateDistributorWithResponseSenderSpy();
         _handlerConfiguration.AddCommand<EndlessCommandHandler, TestCommand, TestResponse>();
         _dependencyInjector.CreateHandler<EndlessCommandHandler, TestCommand, TestResponse>().Returns(new EndlessCommandHandler());
 
@@ -183,8 +152,30 @@ public class MessageDistributorTest
 
         // Assert
         Assert.AreEqual(DeliveryStatus.Ack, deliveryStatus);
-        Assert.IsTrue(sentWith.IsCancellationRequested, "The response was sent with a token that outlived the TTL.");
-        Assert.AreEqual(1, logger.LogMessages.Count(l => l == LogLevel.Warning));
+        Assert.IsFalse(cancelledAtCall(), "The response token was cancelled with the TTL.");
+    }
+
+    [TestMethod]
+    [DataRow(null, true)]
+    [DataRow(0, true)]
+    [DataRow(60_000, true)]
+    [DataRow(null, false)]
+    [DataRow(60_000, false)]
+    public async Task ResponsePublishFails_RequestIsRejected(int? ttl, bool cancelled)
+    {
+        // Arrange
+        Exception failure = cancelled
+            ? new OperationCanceledException("cancelled", new PublishFailedException("cancelled", PublishFailureReason.Unreachable, null))
+            : new PublishFailedException("failed", PublishFailureReason.Unreachable, null);
+        var (distributor, _, _) = CreateDistributorWithResponseSenderSpy(failure);
+        _handlerConfiguration.AddCommand<BounceCommandHandler, TestCommand, TestResponse>();
+        _dependencyInjector.CreateHandler<BounceCommandHandler, TestCommand, TestResponse>().Returns(new BounceCommandHandler());
+
+        // Act
+        var deliveryStatus = await distributor.DistributeAsync(CreateRequest(ttl), CancellationToken.None).ConfigureAwait(false);
+
+        // Assert
+        Assert.AreEqual(DeliveryStatus.Reject, deliveryStatus);
     }
 
     [TestMethod]
@@ -210,9 +201,8 @@ public class MessageDistributorTest
         Assert.IsTrue(responseToken().CanBeCanceled, "The response publish has no bound.");
     }
 
-    // With waitForCancellation the spy sends like a transport facing an unreachable broker: until its token fires.
     private (MessageDistributor Distributor, Func<CancellationToken> ResponseToken, Func<bool> CancelledAtCall) CreateDistributorWithResponseSenderSpy(
-        bool waitForCancellation = false)
+        Exception? failure = null)
     {
         var responseSender = Substitute.For<IResponseSender>();
         CancellationToken responseToken = default;
@@ -224,7 +214,7 @@ public class MessageDistributorTest
                     responseToken = t;
                     cancelledAtCall = t.IsCancellationRequested;
                 }))
-            .Returns(ci => waitForCancellation ? WaitForCancellationAsync(ci.Arg<CancellationToken>()) : Task.CompletedTask);
+            .Returns(failure is null ? Task.CompletedTask : Task.FromException(failure));
         var distributor = new MessageDistributor(
             _dependencyInjector,
             _handlerConfiguration,
@@ -244,23 +234,6 @@ public class MessageDistributorTest
         };
 
         return new CarrotMessage(header, _carrotSerializer.Serialize(new TestCommand()));
-    }
-
-    private static async Task WaitForCancellationAsync(CancellationToken token)
-    {
-        await Task.Delay(Timeout.Infinite, token).ContinueWith(_ => { }, TaskScheduler.Default).ConfigureAwait(false);
-    }
-
-    private static async Task FailWhenCancelledAsync(CancellationToken token)
-    {
-        try
-        {
-            await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException ex)
-        {
-            throw new OperationCanceledException("cancelled", new PublishFailedException("cancelled", PublishFailureReason.Unknown, ex), token);
-        }
     }
 
     public class TestCommand : ICommand<TestCommand, TestResponse, TestQueueEndPoint>
@@ -294,20 +267,6 @@ public class MessageDistributorTest
             s_handledMessages.Add(carrotResponse.Request!);
 
             return Ok().AsTask();
-        }
-    }
-
-    public sealed class DelayCommandHandler : CommandHandlerBase<TestCommand, TestResponse>
-    {
-        public override async Task<IHandlerResult> HandleAsync(
-            TestCommand command,
-            ConsumerContext consumerContext,
-            CancellationToken cancellationToken)
-        {
-            s_handledMessages.Add(command);
-            await Task.Delay(s_handlerDelay, cancellationToken).ConfigureAwait(false);
-
-            return Ok(new TestResponse { ResponseRunId = command.RequestRunId });
         }
     }
 

@@ -107,7 +107,7 @@ public class ResponseSenderTest
 
     [TestMethod]
     [Timeout(5_000)]
-    public async Task ResponseSender_TokenCancelledWhilePublishing_DropsTheResponseWithAWarning()
+    public async Task ResponseSender_TokenCancelledWhilePublishing_Propagates()
     {
         // Arrange
         _transport.SendAsync(Arg.Any<CarrotMessage>(), Arg.Any<CancellationToken>())
@@ -121,10 +121,10 @@ public class ResponseSenderTest
 
         // Act
         cts.Cancel();
-        await send.ConfigureAwait(false);
 
         // Assert
-        Assert.AreEqual(1, _logger.LogMessages.Count(m => m == LogLevel.Warning));
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => send).ConfigureAwait(false);
+        Assert.AreEqual(0, _logger.LogMessages.Count(m => m == LogLevel.Warning));
     }
 
     [TestMethod]

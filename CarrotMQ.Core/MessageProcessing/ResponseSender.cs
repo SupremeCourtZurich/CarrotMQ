@@ -53,16 +53,7 @@ public sealed class ResponseSender : IResponseSender
     {
         var responseMessage = CreateResponseMessage(requestMessage, result);
 
-        try
-        {
-            await _transport.SendAsync(responseMessage, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
-        {
-            _logger.LogWarning(ex, "Response {CalledMethod} dropped: its deadline passed before it was published", requestMessage.Header.CalledMethod);
-
-            return;
-        }
+        await _transport.SendAsync(responseMessage, cancellationToken).ConfigureAwait(false);
 
         _logger.LogDebug(
             "Published response {CalledMethod}, StatusCode:{StatusCode}",

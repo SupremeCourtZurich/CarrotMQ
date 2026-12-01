@@ -15,8 +15,9 @@ public interface IResponseSender
     /// </summary>
     /// <param name="middlewareContext">The context of the handled request.</param>
     /// <param name="cancellationToken">
-    /// Bounds the publish of the response; when it is cancelled first, the response is dropped with a warning.
+    /// Bounds the publish of the response.
     /// </param>
+    /// <exception cref="System.OperationCanceledException">Thrown when the token is cancelled before the response is published.</exception>
     /// <exception cref="PublishFailedException">Thrown when the response could not be published for another reason.</exception>
     Task TrySendResponseAsync(MiddlewareContext middlewareContext, CancellationToken cancellationToken);
 }

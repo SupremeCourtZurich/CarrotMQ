@@ -85,10 +85,10 @@ else
 | `CarrotStatusCode.BadRequest` | `400` | Validation failure |
 | `CarrotStatusCode.Unauthorized` | `401` | Caller is not authenticated |
 | `CarrotStatusCode.Forbidden` | `403` | Caller lacks permission |
-| `CarrotStatusCode.GatewayTimeout` | `504` | Handler was cancelled by `MessageProcessingTimeout` before completing |
+| `CarrotStatusCode.GatewayTimeout` | `504` | Handler was cancelled before completing |
 | `CarrotStatusCode.InternalServerError` | `500` | Unhandled exception in the handler |
 
-A response is published within the request's TTL, counted from the request's arrival; without a positive TTL, within 5 seconds after the handler ended. A response not published in time is dropped with a warning. A handler cancelled by the request's TTL therefore sends no `504` or `500`: the requester's TTL has already passed.
+A response that is not published within 30 seconds after the handler ended, or whose publish fails, rejects the request (`basic.reject`, requeue=false) instead of acknowledging it. The handler has already run by then: a request redelivered from a Dead Letter Queue runs it again, and without a DLX the request is dropped. With AutoAck a reject is not possible and the response is lost.
 
 ---
 
