@@ -18,6 +18,8 @@ namespace CarrotMQ.Core.MessageProcessing;
 /// </summary>
 internal sealed class MessageDistributor : IMessageDistributor
 {
+    private const int DefaultResponseTimeoutInMs = 30_000;
+
     private readonly IDependencyInjector _dependencyInjector;
     private readonly IDictionary<string, HandlerProcessorBase> _handlerRegistry;
 
@@ -83,15 +85,23 @@ internal sealed class MessageDistributor : IMessageDistributor
                 middlewareContext.HandlerResult = new ErrorResult(error, response: null);
             }
         }
-        finally
+
+        if (middlewareContext is null) return DeliveryStatus.Reject;
+
+        try
         {
-            if (middlewareContext is not null)
-            {
-                await _responseSender.TrySendResponseAsync(middlewareContext).ConfigureAwait(false);
-            }
+            // The response gets its own bound, counted from the end of the handler.
+            using var responseTimeout = middlewareContext.ResponseRequired ? new CancellationTokenSource(DefaultResponseTimeoutInMs) : null;
+            await _responseSender.TrySendResponseAsync(middlewareContext, responseTimeout?.Token ?? CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Response for {CalledMethod} could not be published, request rejected", carrotMessage.Header.CalledMethod);
+
+            return DeliveryStatus.Reject;
         }
 
-        return middlewareContext?.DeliveryStatus ?? DeliveryStatus.Reject;
+        return middlewareContext.DeliveryStatus;
     }
 
     private MiddlewareContext CreateMiddlewareContext(
