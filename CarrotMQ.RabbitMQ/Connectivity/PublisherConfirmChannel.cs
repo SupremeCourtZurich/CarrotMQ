@@ -121,7 +121,7 @@ internal class PublisherConfirmChannel : PublisherChannel
             {
                 throw PublishFailure.Cancelled(message.Header, ReasonAtCancellation(PublishFailureReason.Unknown), ex, token);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
             {
                 throw new ObjectDisposedException(nameof(PublisherConfirmChannel));
             }
@@ -180,7 +180,8 @@ internal class PublisherConfirmChannel : PublisherChannel
     {
         if (confirmMessage.CancellationToken.IsCancellationRequested) return;
 
-        var seqNo = await Channel!.GetNextPublishSequenceNumberAsync(confirmMessage.CancellationToken).ConfigureAwait(false);
+        var channel = Channel ?? throw new ObjectDisposedException(nameof(PublisherConfirmChannel));
+        var seqNo = await channel.GetNextPublishSequenceNumberAsync(confirmMessage.CancellationToken).ConfigureAwait(false);
 
         // The client restarts sequence numbers on a channel it recovered by itself.
         if (seqNo <= _lastPublishedSeqNo) await FlagAllMessagesForRepublishAsync().ConfigureAwait(false);
@@ -194,7 +195,7 @@ internal class PublisherConfirmChannel : PublisherChannel
 
         try
         {
-            await Channel!.BasicPublishAsync(
+            await channel.BasicPublishAsync(
                     header.Exchange,
                     header.RoutingKey,
                     false,
@@ -202,7 +203,7 @@ internal class PublisherConfirmChannel : PublisherChannel
                     confirmMessage.Payload,
                     confirmMessage.CancellationToken)
                 .ConfigureAwait(false);
-            Logger.LogTrace("Published message: channel={ChannelNumber}, seq={SeqNo}", Channel?.ChannelNumber, confirmMessage.SeqNo);
+            Logger.LogTrace("Published message: channel={ChannelNumber}, seq={SeqNo}", channel.ChannelNumber, confirmMessage.SeqNo);
         }
         catch (Exception exception)
         {
