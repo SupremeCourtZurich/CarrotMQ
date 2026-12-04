@@ -16,6 +16,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - No connection within `InitialConnectionTimeout` throws `PublishFailedException` with `Reason = Unreachable`.
 - A response not published within 30 s after the handler ended rejects the request instead of blocking the consumer;
   a failed response publish rejects it explicitly.
+- Publisher confirms: after the RabbitMQ client recovers a channel by itself, or after a send fails mid-publish,
+  confirms are matched to the right messages again. A message sent on a closed channel is republished once the
+  channel is open, instead of using up its `RetryLimit` while the channel is closed.
 
 ### ⚠ Breaking changes
 - A publish cancelled by its TTL or the caller's token throws `OperationCanceledException` with a
@@ -27,7 +30,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `IResponseSender.TrySendResponseAsync(MiddlewareContext)` is now
   `TrySendResponseAsync(MiddlewareContext, CancellationToken)`; the token bounds the publish of the response, and a
   cancelled publish throws `OperationCanceledException`.
+- A publish with publisher confirms that is still waiting for a `MaxConcurrentConfirms` slot or a confirm when its
+  channel is disposed (e.g. at host shutdown) throws `ObjectDisposedException`; before, it waited until its TTL or
+  `CancellationToken` ended it, or forever without either.
 
 **Action:** replace `catch (TaskCanceledException)` with `catch (OperationCanceledException)` and
 `catch (AlreadyClosedException)` with `catch (PublishFailedException)`; implementations of `IResponseSender` add the
-`CancellationToken` parameter and publish within it.
+`CancellationToken` parameter and publish within it; handle `ObjectDisposedException` where a publish can outlive the
+host.

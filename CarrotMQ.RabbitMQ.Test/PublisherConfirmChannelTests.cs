@@ -632,6 +632,31 @@ public class PublisherConfirmChannelTests
         await AssertCancelledAsync(waiting, PublishFailureReason.Unknown).ConfigureAwait(false);
     }
 
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task PublishesCancelledWhileTheChannelStaysClosed_AreNotKept()
+    {
+        // Arrange
+        var connectionForced = new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED");
+        _channel.IsOpen.Returns(false);
+        MainChannelRejectsPublishes(connectionForced);
+        _channel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(null, connectionForced);
+        for (var i = 0; i < 3; i++)
+        {
+            using var cts = new CancellationTokenSource();
+            var publish = PublishOneAsync(cts.Token);
+            await Wait.UntilAsync(() => _publisherConfirmChannel.PublishedOnClosedChannelCount == i + 1, "publish parked").ConfigureAwait(false);
+            cts.Cancel();
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => publish).ConfigureAwait(false);
+        }
+
+        // Act
+        await FireRepublishTimerEventAsync().ConfigureAwait(false);
+
+        // Assert
+        Assert.AreEqual(0, _publisherConfirmChannel.PublishedOnClosedChannelCount);
+    }
+
     private static async Task AssertCancelledAsync(Task publish, PublishFailureReason reason)
     {
         var exception = await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => publish).ConfigureAwait(false);

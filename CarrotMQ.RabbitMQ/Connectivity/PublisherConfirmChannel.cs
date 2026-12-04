@@ -59,6 +59,10 @@ internal class PublisherConfirmChannel : PublisherChannel
         _maxRetries = options.RetryLimit;
     }
 
+    /// <summary>
+    /// The number of messages waiting for the closed channel to be reopened.
+    /// </summary>
+    internal int PublishedOnClosedChannelCount => _publishedOnClosedChannel.Count;
 
     protected override CreateChannelOptions CreateChannelOptions()
     {
@@ -369,6 +373,14 @@ internal class PublisherConfirmChannel : PublisherChannel
             while (_publishedOnClosedChannel.TryDequeue(out var unsent))
             {
                 _republishQueue.Enqueue(unsent);
+            }
+        }
+        else
+        {
+            // Drops publishes already cancelled or failed while the channel stays closed.
+            for (var pending = _publishedOnClosedChannel.Count; pending > 0 && _publishedOnClosedChannel.TryDequeue(out var unsent); pending--)
+            {
+                if (!unsent.CompletionSource.Task.IsCompleted) _publishedOnClosedChannel.Enqueue(unsent);
             }
         }
 
