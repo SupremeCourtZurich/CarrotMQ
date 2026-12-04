@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using CarrotMQ.Core.Common;
@@ -19,9 +20,11 @@ namespace CarrotMQ.RabbitMQ.Connectivity;
 internal class PublisherConfirmChannel : PublisherChannel
 {
     private readonly IDateTimeProvider _dateTimeProvider;
+    private readonly CancellationTokenSource _disposeCts = new();
     private readonly uint _maxRetries;
     private readonly ConcurrentDictionary<ulong, PublisherConfirmMessage> _outstandingConfirms = new();
     private readonly SemaphoreSlim _outstandingConfirmsCount;
+    private readonly ConcurrentQueue<PublisherConfirmMessage> _publishedOnClosedChannel = new();
     private readonly ConcurrentQueue<PublisherConfirmMessage> _republishQueue = new();
     private readonly uint _retryIntervalInMs;
     private readonly AsyncLock _tailSeqNoLock = new();
@@ -55,6 +58,11 @@ internal class PublisherConfirmChannel : PublisherChannel
         _retryIntervalInMs = options.RetryIntervalInMs;
         _maxRetries = options.RetryLimit;
     }
+
+    /// <summary>
+    /// The number of messages waiting for the closed channel to be reopened.
+    /// </summary>
+    internal int PublishedOnClosedChannelCount => _publishedOnClosedChannel.Count;
 
     protected override CreateChannelOptions CreateChannelOptions()
     {
@@ -107,15 +115,39 @@ internal class PublisherConfirmChannel : PublisherChannel
     /// <exception cref="RetryLimitExceededException">Thrown when the message was not confirmed within the retry limit.</exception>
     public override async Task PublishAsync(CarrotMessage message, CancellationToken token)
     {
-        try
+        using (var slotWait = CancellationTokenSource.CreateLinkedTokenSource(token, _disposeCts.Token))
         {
-            await _outstandingConfirmsCount.WaitAsync(token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException ex) when (token.IsCancellationRequested)
-        {
-            throw PublishFailure.Cancelled(message.Header, PublishFailure.ReasonAtCancellation(Connection, IsOpen, PublishFailureReason.Unknown), ex, token);
+            try
+            {
+                await _outstandingConfirmsCount.WaitAsync(slotWait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (token.IsCancellationRequested)
+            {
+                throw PublishFailure.Cancelled(message.Header, ReasonAtCancellation(PublishFailureReason.Unknown), ex, token);
+            }
+            catch (OperationCanceledException) when (_disposeCts.IsCancellationRequested)
+            {
+                throw new ObjectDisposedException(nameof(PublisherConfirmChannel));
+            }
         }
 
+        try
+        {
+            await PublishAndWaitForConfirmAsync(message, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _outstandingConfirmsCount.Release();
+        }
+    }
+
+    private PublishFailureReason ReasonAtCancellation(PublishFailureReason lastFailure)
+    {
+        return PublishFailure.ReasonAtCancellation(Connection, IsOpen, lastFailure);
+    }
+
+    private async Task PublishAndWaitForConfirmAsync(CarrotMessage message, CancellationToken token)
+    {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var basicProperties = CreateBasicProperties(message.Header);
         string payload = ProtocolSerializer.Serialize(message, basicProperties);
@@ -123,11 +155,14 @@ internal class PublisherConfirmChannel : PublisherChannel
 #if NET
         var reg = token.Register(() => { confirmMessage.CompletionSource.TrySetCanceled(); });
         await using var unused = reg.ConfigureAwait(false);
+        var disposeReg = _disposeCts.Token.Register(() => tcs.TrySetException(new ObjectDisposedException(nameof(PublisherConfirmChannel))));
+        await using var unusedDispose = disposeReg.ConfigureAwait(false);
 #else
 #pragma warning disable IDE0063
         // IAsyncDisposable does not exist in .NET Standard --> call 'using' without 'await' --> calling .Dispose() instead of .DisposeAsync()
         // ReSharper disable once ConvertToUsingDeclaration
         using var unused = token.Register(() => { confirmMessage.CompletionSource.TrySetCanceled(); });
+        using var unusedDispose = _disposeCts.Token.Register(() => tcs.TrySetException(new ObjectDisposedException(nameof(PublisherConfirmChannel))));
 #pragma warning restore IDE0063
 #endif
         try
@@ -141,13 +176,7 @@ internal class PublisherConfirmChannel : PublisherChannel
         }
         catch (OperationCanceledException ex) when (token.IsCancellationRequested)
         {
-            var reason = PublishFailure.ReasonAtCancellation(Connection, IsOpen, confirmMessage.LastFailureReason);
-
-            throw PublishFailure.Cancelled(message.Header, reason, ex, token);
-        }
-        finally
-        {
-            _outstandingConfirmsCount.Release();
+            throw PublishFailure.Cancelled(message.Header, ReasonAtCancellation(confirmMessage.LastFailureReason), ex, token);
         }
     }
 
@@ -155,16 +184,22 @@ internal class PublisherConfirmChannel : PublisherChannel
     {
         if (confirmMessage.CancellationToken.IsCancellationRequested) return;
 
+        var channel = Channel ?? throw new ObjectDisposedException(nameof(PublisherConfirmChannel));
+        var seqNo = await channel.GetNextPublishSequenceNumberAsync(confirmMessage.CancellationToken).ConfigureAwait(false);
+
+        // The client restarts sequence numbers on a channel it recovered by itself.
+        if (seqNo <= _lastPublishedSeqNo) await FlagAllMessagesForRepublishAsync().ConfigureAwait(false);
+
         confirmMessage.PublishedAt = _dateTimeProvider.Now;
-        confirmMessage.SeqNo = await Channel!.GetNextPublishSequenceNumberAsync(confirmMessage.CancellationToken).ConfigureAwait(false);
-        _lastPublishedSeqNo = confirmMessage.SeqNo;
+        confirmMessage.SeqNo = seqNo;
+        _lastPublishedSeqNo = seqNo;
         _outstandingConfirms.TryAdd(confirmMessage.SeqNo, confirmMessage);
 
         var header = confirmMessage.MessageHeader;
 
         try
         {
-            await Channel!.BasicPublishAsync(
+            await channel.BasicPublishAsync(
                     header.Exchange,
                     header.RoutingKey,
                     false,
@@ -172,12 +207,22 @@ internal class PublisherConfirmChannel : PublisherChannel
                     confirmMessage.Payload,
                     confirmMessage.CancellationToken)
                 .ConfigureAwait(false);
-            Logger.LogTrace("Published message: channel={ChannelNumber}, seq={SeqNo}", Channel?.ChannelNumber, confirmMessage.SeqNo);
+            Logger.LogTrace("Published message: channel={ChannelNumber}, seq={SeqNo}", channel.ChannelNumber, confirmMessage.SeqNo);
         }
-        catch (AlreadyClosedException exception)
+        catch (Exception exception)
         {
-            Logger.LogWarning(exception, "Channel was already closed when publishing. Publish is enqueued for retry.");
-            if (exception.ShutdownReason != null) PublishFailure.RecordClose(confirmMessage, exception.ShutdownReason);
+            // A failed publish does not advance the sequence number, so the next one reuses it: keep the message by order.
+            if (_outstandingConfirms.TryGetValue(confirmMessage.SeqNo, out var tracked) && ReferenceEquals(tracked, confirmMessage))
+            {
+                _outstandingConfirms.TryRemove(confirmMessage.SeqNo, out _);
+            }
+
+            if (_lastPublishedSeqNo == confirmMessage.SeqNo) _lastPublishedSeqNo--;
+            if (exception is not AlreadyClosedException closed) throw;
+
+            Logger.LogWarning(closed, "Channel was already closed when publishing. Publish is enqueued for retry.");
+            if (closed.ShutdownReason != null) PublishFailure.RecordClose(confirmMessage, closed.ShutdownReason);
+            _publishedOnClosedChannel.Enqueue(confirmMessage);
         }
     }
 
@@ -201,8 +246,13 @@ internal class PublisherConfirmChannel : PublisherChannel
     public override async ValueTask DisposeAsync()
     {
         _timer.Dispose();
-        _outstandingConfirmsCount.Dispose();
+
+        // Fails every publish still waiting for a slot, its confirm or the channel to reopen.
+        // The slot semaphore stays undisposed: publishes completing after this still release their slot.
+        _disposeCts.Cancel();
+
         await base.DisposeAsync().ConfigureAwait(false);
+        _disposeCts.Dispose();
     }
 
     private async Task BasicAcksAsync(object sender, BasicAckEventArgs e)
@@ -219,7 +269,7 @@ internal class PublisherConfirmChannel : PublisherChannel
             {
                 if (_outstandingConfirms.TryRemove(_tailSeqNo, out var message))
                 {
-                    message.CompletionSource.SetResult(true);
+                    message.CompletionSource.TrySetResult(true);
                 }
             }
         }
@@ -227,7 +277,7 @@ internal class PublisherConfirmChannel : PublisherChannel
         {
             if (_outstandingConfirms.TryRemove(e.DeliveryTag, out var message))
             {
-                message.CompletionSource.SetResult(true);
+                message.CompletionSource.TrySetResult(true);
             }
 
             if (e.DeliveryTag != _tailSeqNo) return;
@@ -284,7 +334,8 @@ internal class PublisherConfirmChannel : PublisherChannel
     }
 
     /// <summary>
-    /// Move all messages from <see cref="_outstandingConfirms" /> to <see cref="_republishQueue" />
+    /// Move all messages from <see cref="_outstandingConfirms" /> and <see cref="_publishedOnClosedChannel" /> to
+    /// <see cref="_republishQueue" />.
     /// This happens after a channel shutdown --> all messages have to be republished with a new sequence number
     /// </summary>
     private async Task FlagAllMessagesForRepublishAsync()
@@ -296,17 +347,42 @@ internal class PublisherConfirmChannel : PublisherChannel
         _lastPublishedSeqNo = 0;
         for (; oldTailSeqNo <= oldHeadSeqNo; oldTailSeqNo++)
         {
-            if (_outstandingConfirms.TryRemove(oldTailSeqNo, out var oldestOutstandingConfirm))
-            {
-                if (LastShutdownReason != null) PublishFailure.RecordClose(oldestOutstandingConfirm, LastShutdownReason);
-                _republishQueue.Enqueue(oldestOutstandingConfirm);
-            }
+            if (_outstandingConfirms.TryRemove(oldTailSeqNo, out var oldestOutstandingConfirm)) Republish(oldestOutstandingConfirm);
+        }
+
+        while (_publishedOnClosedChannel.TryDequeue(out var unsent))
+        {
+            Republish(unsent);
+        }
+
+        void Republish(PublisherConfirmMessage message)
+        {
+            if (LastShutdownReason != null) PublishFailure.RecordClose(message, LastShutdownReason);
+            _republishQueue.Enqueue(message);
         }
     }
 
     private async Task RepublishOnTimedEventAsync()
     {
         using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
+
+
+        // A channel that recovered by itself is not reopened here, so its unsent messages are not handed over.
+        if (Channel is { IsOpen: true })
+        {
+            while (_publishedOnClosedChannel.TryDequeue(out var unsent))
+            {
+                _republishQueue.Enqueue(unsent);
+            }
+        }
+        else
+        {
+            // Drops publishes already cancelled or failed while the channel stays closed.
+            for (var pending = _publishedOnClosedChannel.Count; pending > 0 && _publishedOnClosedChannel.TryDequeue(out var unsent); pending--)
+            {
+                if (!unsent.CompletionSource.Task.IsCompleted) _publishedOnClosedChannel.Enqueue(unsent);
+            }
+        }
 
         while (_republishQueue.TryDequeue(out var publisherConfirmMessage))
         {
@@ -324,7 +400,7 @@ internal class PublisherConfirmChannel : PublisherChannel
         confirmMessage.RepublishCount++;
         if (confirmMessage.RepublishCount > _maxRetries)
         {
-            confirmMessage.CompletionSource.SetException(PublishFailure.RetryLimitExceeded(confirmMessage, _maxRetries));
+            confirmMessage.CompletionSource.TrySetException(PublishFailure.RetryLimitExceeded(confirmMessage, _maxRetries));
 
             return;
         }
@@ -340,7 +416,7 @@ internal class PublisherConfirmChannel : PublisherChannel
         catch (Exception e)
         {
             Logger.LogTrace(e, "Caught exception while publishing");
-            confirmMessage.CompletionSource.SetException(e);
+            confirmMessage.CompletionSource.TrySetException(e);
         }
     }
 
@@ -352,20 +428,29 @@ internal class PublisherConfirmChannel : PublisherChannel
     /// </summary>
     private async Task RepublishTimedOutMessagesAsync()
     {
-        using var scope = await _tailSeqNoLock.LockAsync().ConfigureAwait(false);
-        var republishThresholdTime = _dateTimeProvider.Now.AddMilliseconds(-_retryIntervalInMs);
-        while ((_outstandingConfirms.TryGetValue(_tailSeqNo, out var oldestOutstandingConfirm)
-                && oldestOutstandingConfirm.PublishedAt < republishThresholdTime)
-            || (oldestOutstandingConfirm == null && _tailSeqNo <= _lastPublishedSeqNo))
+        var timedOut = new List<PublisherConfirmMessage>();
+        using (await _tailSeqNoLock.LockAsync().ConfigureAwait(false))
         {
-            if (oldestOutstandingConfirm != null)
+            var republishThresholdTime = _dateTimeProvider.Now.AddMilliseconds(-_retryIntervalInMs);
+            while ((_outstandingConfirms.TryGetValue(_tailSeqNo, out var oldestOutstandingConfirm)
+                    && oldestOutstandingConfirm.PublishedAt < republishThresholdTime)
+                || (oldestOutstandingConfirm == null && _tailSeqNo <= _lastPublishedSeqNo))
             {
-                _outstandingConfirms.TryRemove(_tailSeqNo, out _);
-                PublishFailure.RecordNoConfirm(oldestOutstandingConfirm);
-                await PublishWithRetryCheckAsync(oldestOutstandingConfirm).ConfigureAwait(false);
-            }
+                if (oldestOutstandingConfirm != null)
+                {
+                    _outstandingConfirms.TryRemove(_tailSeqNo, out _);
+                    PublishFailure.RecordNoConfirm(oldestOutstandingConfirm);
+                    timedOut.Add(oldestOutstandingConfirm);
+                }
 
-            _tailSeqNo++;
+                _tailSeqNo++;
+            }
+        }
+
+        // Republished outside the lock: a publish may reset the bookkeeping, which takes it.
+        foreach (var message in timedOut)
+        {
+            await PublishWithRetryCheckAsync(message).ConfigureAwait(false);
         }
     }
 }

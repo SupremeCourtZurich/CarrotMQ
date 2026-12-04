@@ -38,6 +38,9 @@ public interface ICarrotClient
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if the connection was closed while the publish was still waiting for a confirm or for the channel to reopen.
+    /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
     /// </exception>
@@ -71,6 +74,9 @@ public interface ICarrotClient
     /// Thrown if no connection to the broker could be established within the initial connection timeout, or, without
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if the connection was closed while the publish was still waiting for a confirm or for the channel to reopen.
     /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
@@ -112,6 +118,9 @@ public interface ICarrotClient
     /// Thrown if no connection to the broker could be established within the initial connection timeout, or, without
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if the connection was closed while the publish was still waiting for a confirm or for the channel to reopen.
     /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
@@ -155,6 +164,9 @@ public interface ICarrotClient
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if the connection was closed while the publish was still waiting for a confirm or for the channel to reopen.
+    /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
     /// </exception>
@@ -194,6 +206,9 @@ public interface ICarrotClient
     /// Thrown if no connection to the broker could be established within the initial connection timeout, or, without
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if the connection was closed while the publish was still waiting for a confirm or for the channel to reopen.
     /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
@@ -236,6 +251,9 @@ public interface ICarrotClient
     /// Thrown if no connection to the broker could be established within the initial connection timeout, or, without
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if the connection was closed while the publish was still waiting for a confirm or for the channel to reopen.
     /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.

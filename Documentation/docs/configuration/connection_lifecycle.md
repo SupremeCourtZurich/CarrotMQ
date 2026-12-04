@@ -124,6 +124,7 @@ When the .NET host stops (e.g. `Ctrl+C`, `SIGTERM`, rolling deployment), the fol
 
 CarrotMQ waits for every in-flight handler to finish before closing channels. No acknowledged message is left mid-processing by the library itself.
 
+A publish that is still waiting when its channel is closed (for a confirm or for the channel to reopen) fails with `ObjectDisposedException`. The broker may still have received the message.
 
 ### Hard deadline — host `ShutdownTimeout`
 
