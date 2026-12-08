@@ -36,17 +36,25 @@ internal class CarrotChannel : ICarrotChannel
     private TaskCompletionSource<bool> _reopened = CompletedSignal();
     private bool _subscribedToRecovery;
     private int _recoveryRunning;
+    private int _reopenWaitsAborted;
 
     /// <summary>
-    /// Completes when the channel may be open again: CarrotMQ reopened it, the client recovered the connection, or the
-    /// channel was disposed.
-    /// Call under <see cref="ChannelLock" />, then check <see cref="IsOpen" /> again before waiting.
+    /// <c>true</c> once <see cref="AbortReopenWaits" /> was called.
+    /// </summary>
+    protected bool ReopenWaitsAborted => Volatile.Read(ref _reopenWaitsAborted) == 1;
+
+    /// <summary>
+    /// Completes when the channel may be open again: CarrotMQ reopened it, the client recovered the connection, the
+    /// channel was disposed or its reopen waits were aborted.
+    /// Call under <see cref="ChannelLock" />, then check <see cref="IsOpen" /> and <see cref="ReopenWaitsAborted" />
+    /// again before waiting.
     /// </summary>
     protected Task NextReopenAsync()
     {
         if (Volatile.Read(ref _reopened).Task.IsCompleted)
         {
-            Volatile.Write(ref _reopened, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
+            // A full fence, so the caller's next ReopenWaitsAborted read cannot move before it.
+            Interlocked.Exchange(ref _reopened, new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously));
         }
 
         return Volatile.Read(ref _reopened).Task;
@@ -112,7 +120,9 @@ internal class CarrotChannel : ICarrotChannel
     /// <summary>
     /// Acquires <see cref="ChannelLock" /> once the channel is open, waiting for a reopen while it is closed.
     /// </summary>
-    /// <exception cref="ObjectDisposedException">The channel was disposed before it was open again.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// The channel was disposed, or its reopen waits were aborted, before it was open again.
+    /// </exception>
     protected async Task<IDisposable> LockOpenChannelAsync(CancellationToken token = default)
     {
         while (true)
@@ -130,8 +140,20 @@ internal class CarrotChannel : ICarrotChannel
             if (IsOpen) return scope;
 
             scope.Dispose();
+            if (ReopenWaitsAborted) throw new ObjectDisposedException(nameof(CarrotChannel));
+
             await CancellableWait.WaitAsync(reopened, token).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Makes every current and later wait for a reopen fail with <see cref="ObjectDisposedException" /> while the channel is
+    /// closed. Called when the connection starts closing, before the channel is disposed.
+    /// </summary>
+    internal virtual void AbortReopenWaits()
+    {
+        Interlocked.Exchange(ref _reopenWaitsAborted, 1);
+        SignalReopened();
     }
 
     /// <inheritdoc />

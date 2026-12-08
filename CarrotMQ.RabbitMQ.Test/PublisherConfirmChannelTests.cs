@@ -960,6 +960,39 @@ public class PublisherConfirmChannelTests
 
     [TestMethod]
     [Timeout(5_000)]
+    public async Task ChannelStaysClosed_ReopenWaitsAborted_QueuedPublishFails()
+    {
+        // Arrange
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        var publish = PublishOneAsync();
+        await Wait.UntilAsync(() => _publisherConfirmChannel.PublishedOnClosedChannelCount == 1, "the publish is queued for the reopen").ConfigureAwait(false);
+
+        // Act
+        _publisherConfirmChannel.AbortReopenWaits();
+
+        // Assert
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => publish).ConfigureAwait(false);
+        Assert.AreEqual(0, _publisherConfirmChannel.PublishedOnClosedChannelCount);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ReopenWaitsAborted_PublishOnTheClosedChannel_FailsInsteadOfBeingQueued()
+    {
+        // Arrange
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        _publisherConfirmChannel.AbortReopenWaits();
+
+        // Act
+        var publish = PublishOneAsync();
+
+        // Assert
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => publish).ConfigureAwait(false);
+        Assert.AreEqual(0, _publisherConfirmChannel.PublishedOnClosedChannelCount);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
     public async Task SerializationFails_TheConfirmSlotIsReleased()
     {
         // Arrange

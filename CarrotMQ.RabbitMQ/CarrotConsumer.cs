@@ -34,6 +34,7 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
     private IConsumerChannel? _consumerChannel;
     private bool _disposed;
+    private int _disposing;
 
     public CarrotConsumer(
         QueueConfiguration queueConfig,
@@ -80,11 +81,14 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
         if (_disposed) return;
 
-        _consumerChannel = await _brokerConnection.CreateConsumerChannelAsync().ConfigureAwait(false);
-        _consumerChannel.UnregisteredAsync += ConsumerChannelUnregisteredAsync;
-        await _consumerChannel.ApplyConfigurations(_queueConfig, _bindingConfigs).ConfigureAwait(false);
+        var consumerChannel = await _brokerConnection.CreateConsumerChannelAsync().ConfigureAwait(false);
+        Interlocked.Exchange(ref _consumerChannel, consumerChannel);
+        // A dispose that started before the channel existed could not abort its waits.
+        if (Volatile.Read(ref _disposing) == 1) (consumerChannel as CarrotChannel)?.AbortReopenWaits();
+        consumerChannel.UnregisteredAsync += ConsumerChannelUnregisteredAsync;
+        await consumerChannel.ApplyConfigurations(_queueConfig, _bindingConfigs).ConfigureAwait(false);
 
-        await _consumerChannel.StartConsumingAsync(_queueName, _ackCount, _prefetchCount, ConsumeAsync, _arguments).ConfigureAwait(false);
+        await consumerChannel.StartConsumingAsync(_queueName, _ackCount, _prefetchCount, ConsumeAsync, _arguments).ConfigureAwait(false);
     }
 
     private async Task ConsumerChannelUnregisteredAsync(object sender, EventArgs eventArgs)
@@ -162,6 +166,10 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // A start waiting for its closed channel to reopen holds the lock taken below.
+        Interlocked.Exchange(ref _disposing, 1);
+        (Volatile.Read(ref _consumerChannel) as CarrotChannel)?.AbortReopenWaits();
+
         using var scope = await _consumerLock.LockAsync().ConfigureAwait(false);
 
         if (!_disposed)

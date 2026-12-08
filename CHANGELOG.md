@@ -19,13 +19,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Publisher confirms: after the RabbitMQ client recovers a channel by itself, or after a send fails mid-publish,
   confirms are matched to the right messages again. A message sent on a closed channel is republished once the
   channel is open, instead of using up its `RetryLimit` while the channel is closed.
+- Closing the connection no longer hangs while the broker is unreachable: consumers still being started stop, and
+  publishes waiting for a channel to reopen fail, and `IBrokerConnection.ConnectAsync` calls still waiting for the
+  connection throw `ObjectDisposedException`.
 
 ### ⚠ Breaking changes
 - A publish cancelled by its TTL or the caller's token throws `OperationCanceledException` with a
   `PublishFailedException` (and its `Reason`) as `InnerException`, from `ICarrotClient`, `ITransport` and
   `IPublisherChannel` alike. It no longer throws `TaskCanceledException`.
-- A publish without publisher confirms on a closed channel throws `PublishFailedException` (no longer RabbitMQ's
-  `AlreadyClosedException`, which is now the `InnerException`).
+- A publish without publisher confirms on a channel known to be closed waits for it to reopen, until its TTL or
+  `CancellationToken` ends the wait. A channel that closes while the message is being sent throws
+  `PublishFailedException` (no longer RabbitMQ's `AlreadyClosedException`, which is now the `InnerException`).
+- A publish waiting for its closed channel to reopen when the connection is closed throws
+  `ObjectDisposedException`.
+- Declaring, deleting, binding and checking queues and exchanges waits for a closed channel to reopen instead of
+  throwing `AlreadyClosedException`.
 - A request with a TTL ≤ 0 and no cancellable `CancellationToken` stops waiting for its reply after 5 s.
 - `IResponseSender.TrySendResponseAsync(MiddlewareContext)` is now
   `TrySendResponseAsync(MiddlewareContext, CancellationToken)`; the token bounds the publish of the response, and a

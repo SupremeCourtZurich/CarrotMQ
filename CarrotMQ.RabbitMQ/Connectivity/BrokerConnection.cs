@@ -22,11 +22,11 @@ public sealed class BrokerConnection : IBrokerConnection
     private readonly AsyncLock _channelsLock = new();
     private readonly ConnectionFactory _connectionFactory;
     private readonly AsyncLock _connectionLock = new();
-    private readonly string _displayConnectionName;
-    private readonly IEndpointResolver _endpointResolver;
+    private readonly Func<CancellationToken, Task<IConnection>> _createConnectionAsync;
     private readonly ILogger _logger;
     private readonly ILoggerFactory _loggerFactory;
     private readonly IProtocolSerializer _protocolSerializer;
+    private TaskCompletionSource<bool> _closing = NewClosingSignal();
     private IConnection? _connection;
     private IDirectReplyChannel? _directReplyChannel;
     private IDirectReplyChannel? _directReplyConfirmChannel;
@@ -48,19 +48,31 @@ public sealed class BrokerConnection : IBrokerConnection
         IProtocolSerializer protocolSerializer,
         ILogger<BrokerConnection> logger,
         ILoggerFactory loggerFactory)
+        : this(brokerConnectionOptions, endpointResolver, protocolSerializer, logger, loggerFactory, null)
+    {
+    }
+
+    internal BrokerConnection(
+        IOptions<BrokerConnectionOptions> brokerConnectionOptions,
+        IEndpointResolver endpointResolver,
+        IProtocolSerializer protocolSerializer,
+        ILogger<BrokerConnection> logger,
+        ILoggerFactory loggerFactory,
+        Func<CancellationToken, Task<IConnection>>? createConnectionAsync)
     {
         _brokerConnectionOptions = brokerConnectionOptions.Value;
 
-        _displayConnectionName = !string.IsNullOrEmpty(_brokerConnectionOptions.DisplayConnectionName)
+        var displayConnectionName = !string.IsNullOrEmpty(_brokerConnectionOptions.DisplayConnectionName)
             ? _brokerConnectionOptions.DisplayConnectionName!
             : $"{ServiceName} {ServiceInstanceId}";
 
-        _endpointResolver = endpointResolver;
         _protocolSerializer = protocolSerializer;
         _logger = logger;
         _loggerFactory = loggerFactory;
 
         _connectionFactory = CreateConnectionFactory();
+        _createConnectionAsync = createConnectionAsync
+            ?? (token => _connectionFactory.CreateConnectionAsync(endpointResolver, displayConnectionName, token));
     }
 
     /// <inheritdoc />
@@ -92,18 +104,26 @@ public sealed class BrokerConnection : IBrokerConnection
     {
         if (_disposed) throw new ObjectDisposedException(nameof(BrokerConnection));
 
-        if (_connection == null) await ConnectInternallyAsync().ConfigureAwait(false);
+        var closing = Volatile.Read(ref _closing).Task;
+        if (_connection == null) await ConnectInternallyAsync(closing).ConfigureAwait(false);
+        var connection = Volatile.Read(ref _connection) ?? throw ClosedWhileWaiting();
 
-        while (!_connection!.IsOpen)
+        while (!connection.IsOpen)
         {
             _logger.LogDebug("Wait for connection open");
-            await Task.Delay(_connectionFactory.NetworkRecoveryInterval.Add(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+            var delay = Task.Delay(_connectionFactory.NetworkRecoveryInterval.Add(TimeSpan.FromSeconds(2)));
+            if (await Task.WhenAny(delay, closing).ConfigureAwait(false) == closing) throw ClosedWhileWaiting();
         }
 
-        return _connection;
+        return connection;
     }
 
-    private async Task ConnectInternallyAsync()
+    private static ObjectDisposedException ClosedWhileWaiting()
+    {
+        return new ObjectDisposedException(nameof(BrokerConnection), "The connection was closed while waiting for it to open.");
+    }
+
+    private async Task ConnectInternallyAsync(Task closing)
     {
         using var scope = await _connectionLock.LockAsync().ConfigureAwait(false);
 
@@ -115,8 +135,7 @@ public sealed class BrokerConnection : IBrokerConnection
         {
             try
             {
-                _connection = await _connectionFactory.CreateConnectionAsync(_endpointResolver, _displayConnectionName, cts.Token)
-                    .ConfigureAwait(false);
+                _connection = await _createConnectionAsync(cts.Token).ConfigureAwait(false);
                 _connection.ConnectionShutdownAsync += SharedConnectionShutdownHandlerAsync;
                 _connection.ConnectionBlockedAsync += SharedConnectionConnectionBlockedHandlerAsync;
                 _connection.ConnectionUnblockedAsync += SharedConnectionConnectionUnblockedHandlerAsync;
@@ -147,7 +166,8 @@ public sealed class BrokerConnection : IBrokerConnection
                 }
             }
 
-            await Task.Delay(_connectionFactory.NetworkRecoveryInterval).ConfigureAwait(false);
+            var delay = Task.Delay(_connectionFactory.NetworkRecoveryInterval);
+            if (await Task.WhenAny(delay, closing).ConfigureAwait(false) == closing) throw ClosedWhileWaiting();
         }
     }
 
@@ -298,9 +318,10 @@ public sealed class BrokerConnection : IBrokerConnection
         _logger.LogDebug("Disposing...");
         if (!_disposed)
         {
-            await CloseAsync().ConfigureAwait(false);
-
+            // Set first: a start abandoned by ConnectionClosing must not reconnect once the close released its locks.
             _disposed = true;
+
+            await CloseAsync().ConfigureAwait(false);
         }
 
         _logger.LogDebug("Disposed");
@@ -309,11 +330,16 @@ public sealed class BrokerConnection : IBrokerConnection
     /// <inheritdoc />
     public async Task CloseAsync()
     {
+        // Ends the waits of ConnectAsync, some of which hold the locks taken below.
+        Volatile.Read(ref _closing).TrySetResult(true);
         using var channelLockScope = await _channelsLock.LockAsync().ConfigureAwait(false);
         using var scope = await _connectionLock.LockAsync().ConfigureAwait(false);
 
         if (_connection != null)
         {
+            // ConnectionClosing drains handlers that may wait on these channels, which only their dispose would end.
+            AbortReopenWaits(_publisherChannelWithConfirms, _publisherChannelWithoutConfirms, _directReplyChannel, _directReplyConfirmChannel);
+
             if (ConnectionClosing != null)
             {
                 await ConnectionClosing.InvokeAllAsync(this, EventArgs.Empty).ConfigureAwait(false);
@@ -342,6 +368,21 @@ public sealed class BrokerConnection : IBrokerConnection
             _publisherChannelWithoutConfirms = null;
             _directReplyChannel = null;
             _directReplyConfirmChannel = null;
+        }
+
+        Volatile.Write(ref _closing, NewClosingSignal());
+    }
+
+    private static TaskCompletionSource<bool> NewClosingSignal()
+    {
+        return new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private static void AbortReopenWaits(params ICarrotChannel?[] channels)
+    {
+        foreach (var channel in channels)
+        {
+            (channel as CarrotChannel)?.AbortReopenWaits();
         }
     }
 

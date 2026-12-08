@@ -374,6 +374,11 @@ public class PublisherChannelTests
         _connection.IsOpen.Returns(true);
     }
 
+    private void AbortReopenWaits()
+    {
+        ((CarrotChannel)_channel).AbortReopenWaits();
+    }
+
     private int CountChannelOpens()
     {
         return _connection.ReceivedCalls()
@@ -511,5 +516,63 @@ public class PublisherChannelTests
         {
             MakeBrokerReachable();
         }
+    }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task BrokerUnreachable_ReopenWaitsAborted_WaitingPublishFails()
+    {
+        // Arrange
+        await MakeBrokerUnreachableAsync().ConfigureAwait(false);
+        var publish = _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), CancellationToken.None);
+
+        try
+        {
+            // Act
+            AbortReopenWaits();
+
+            // Assert
+            await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => publish).ConfigureAwait(false);
+        }
+        finally
+        {
+            MakeBrokerReachable();
+        }
+    }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task BrokerUnreachable_ReopenWaitsAborted_WaitingDeclareFails()
+    {
+        // Arrange
+        await MakeBrokerUnreachableAsync().ConfigureAwait(false);
+        var declare = _channel.DeclareExchangeAsync("exchange", "fanout", true, false);
+
+        try
+        {
+            // Act
+            AbortReopenWaits();
+
+            // Assert
+            await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => declare).ConfigureAwait(false);
+        }
+        finally
+        {
+            MakeBrokerReachable();
+        }
+    }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task ChannelOpen_ReopenWaitsAborted_PublishIsSent()
+    {
+        // Arrange
+        AbortReopenWaits();
+
+        // Act
+        await _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), CancellationToken.None).ConfigureAwait(false);
+
+        // Assert
+        await VerifyBasicPublishAsync(1).ConfigureAwait(false);
     }
 }

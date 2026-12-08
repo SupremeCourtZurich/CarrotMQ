@@ -189,7 +189,7 @@ internal class PublisherConfirmChannel : PublisherChannel
         if (!IsOpen)
         {
             if (LastShutdownReason != null) PublishFailure.RecordClose(confirmMessage, LastShutdownReason);
-            _publishedOnClosedChannel.Enqueue(confirmMessage);
+            ParkUntilReopen(confirmMessage);
 
             return;
         }
@@ -232,8 +232,31 @@ internal class PublisherConfirmChannel : PublisherChannel
 
             Logger.LogWarning(closed, "Channel was already closed when publishing. Publish is enqueued for retry.");
             if (closed.ShutdownReason != null) PublishFailure.RecordClose(confirmMessage, closed.ShutdownReason);
-            _publishedOnClosedChannel.Enqueue(confirmMessage);
+            ParkUntilReopen(confirmMessage);
         }
+    }
+
+    private void ParkUntilReopen(PublisherConfirmMessage confirmMessage)
+    {
+        _publishedOnClosedChannel.Enqueue(confirmMessage);
+
+        // Checked after the enqueue: an abort racing it either sees the message or is seen here.
+        if (ReopenWaitsAborted) FailParkedMessages();
+    }
+
+    private void FailParkedMessages()
+    {
+        while (_publishedOnClosedChannel.TryDequeue(out var parked))
+        {
+            parked.CompletionSource.TrySetException(new ObjectDisposedException(nameof(PublisherConfirmChannel)));
+        }
+    }
+
+    /// <inheritdoc />
+    internal override void AbortReopenWaits()
+    {
+        base.AbortReopenWaits();
+        if (!IsOpen) FailParkedMessages();
     }
 
     protected void StartRepublishingTimer()
@@ -381,6 +404,9 @@ internal class PublisherConfirmChannel : PublisherChannel
         {
             if (!queued.CompletionSource.Task.IsCompleted) _publishedOnClosedChannel.Enqueue(queued);
         }
+
+        // An abort during the loop above missed the messages it held.
+        if (ReopenWaitsAborted && !IsOpen) FailParkedMessages();
 
         // A channel that recovered by itself is not reopened here, so its unsent messages are not handed over.
         if (Channel is { IsOpen: true })

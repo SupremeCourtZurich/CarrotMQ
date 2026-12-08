@@ -44,6 +44,7 @@ internal class PublisherChannel : CarrotChannel, IPublisherChannel
 
                     reopened = NextReopenAsync();
                     if (IsOpen) continue;
+                    if (ReopenWaitsAborted) throw new ObjectDisposedException(nameof(PublisherChannel));
                 }
 
                 await CancellableWait.WaitAsync(reopened, token).ConfigureAwait(false);

@@ -5,6 +5,7 @@ using CarrotMQ.Core.Protocol;
 using CarrotMQ.Core.Telemetry;
 using CarrotMQ.RabbitMQ.Configuration.Queues;
 using CarrotMQ.RabbitMQ.Connectivity;
+using CarrotMQ.RabbitMQ.Serialization;
 using CarrotMQ.RabbitMQ.Test.Helper;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -136,7 +137,38 @@ public class CarrotConsumerTests
         await consumer.DisposeAsync().ConfigureAwait(false);
     }
 
-    private CarrotConsumer CreateConsumer(int? messageProcessingTimeout = null)
+    // The dispose reads the channel before the start that holds its lock has created one.
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task ChannelCreatedAfterDisposeStarted_BrokerUnreachable_DisposeCompletes()
+    {
+        // Arrange
+        var consumerChannel = await UnreachableBroker.CreateChannelAsync(
+                connection => ConsumerChannel.CreateAsync(connection, TimeSpan.FromHours(1), new ProtocolSerializer(), TestLoggerFactory.Instance))
+            .ConfigureAwait(false);
+        var channelCreation = new TaskCompletionSource<IConsumerChannel>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _brokerConnection.CreateConsumerChannelAsync().Returns(channelCreation.Task);
+        var consumer = CreateConsumer(declareQueue: true);
+        var start = consumer.InitializeAsync();
+        var disposing = consumer.DisposeAsync().AsTask();
+
+        try
+        {
+            // Act
+            channelCreation.SetResult(consumerChannel);
+
+            // Assert
+            var finished = await Task.WhenAny(disposing, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
+            Assert.AreSame(disposing, finished, "DisposeAsync must not wait for a channel created after it started.");
+        }
+        finally
+        {
+            if (!((CarrotChannel)consumerChannel).IsDisposed) await consumerChannel.DisposeAsync().ConfigureAwait(false);
+            await Task.WhenAny(start, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
+        }
+    }
+
+    private CarrotConsumer CreateConsumer(int? messageProcessingTimeout = null, bool declareQueue = false)
     {
         var consumerConfig = new ConsumerConfiguration { AckCount = 1 };
         if (messageProcessingTimeout != null) consumerConfig.MessageProcessingTimeout = TimeSpan.FromMilliseconds(messageProcessingTimeout.Value);
@@ -144,6 +176,7 @@ public class CarrotConsumerTests
         var config = new QueueConfiguration
         {
             QueueName = "no-queue",
+            DeclareQueue = declareQueue,
             ConsumerConfiguration = consumerConfig
         };
 
