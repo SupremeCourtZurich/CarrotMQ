@@ -112,6 +112,7 @@ internal class PublisherConfirmChannel : PublisherChannel
     /// <see cref="Exception.InnerException" /> is a <see cref="PublishFailedException" /> whose
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown when the channel is disposed before the publish completed.</exception>
     /// <exception cref="RetryLimitExceededException">Thrown when the message was not confirmed within the retry limit.</exception>
     public override async Task PublishAsync(CarrotMessage message, CancellationToken token)
     {
