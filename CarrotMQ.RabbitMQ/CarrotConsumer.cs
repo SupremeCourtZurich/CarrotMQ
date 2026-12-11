@@ -174,7 +174,8 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
         if (!_disposed)
         {
-            await StopAsync().ConfigureAwait(false);
+            // A start that failed before its channel existed left nothing to stop.
+            if (_consumerChannel != null) await StopAsync().ConfigureAwait(false);
 
             _disposed = true;
         }

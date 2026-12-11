@@ -94,6 +94,25 @@ public class CarrotConsumerManagerTests
         }
     }
 
+    // BrokerConnection.CloseAsync ends the ConnectAsync wait inside CreateConsumerChannelAsync before it raises ConnectionClosing.
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task ConsumerChannelCreationEndedByTheClose_ConnectionClosing_Succeeds()
+    {
+        // Arrange
+        _brokerConnection.CreateConsumerChannelAsync()
+            .Returns(Task.FromException<IConsumerChannel>(new ObjectDisposedException(nameof(BrokerConnection))));
+        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(Substitute.For<IPublisherChannel>()));
+        var start = CreateManagerWithOneConsumer().StartConsumingAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => start).ConfigureAwait(false);
+
+        // Act
+        var closing = _connectionClosing!(_brokerConnection, EventArgs.Empty);
+
+        // Assert
+        await closing.ConfigureAwait(false);
+    }
+
     private async Task<IPublisherChannel> CreatePublisherChannelOfAnUnreachableBrokerAsync()
     {
         var publisherChannel = await UnreachableBroker.CreateChannelAsync(

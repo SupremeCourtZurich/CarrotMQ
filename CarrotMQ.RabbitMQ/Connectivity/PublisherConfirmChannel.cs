@@ -399,14 +399,6 @@ internal class PublisherConfirmChannel : PublisherChannel
     {
         using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
 
-        // Drops parked messages whose publish already ended (cancelled, failed or disposed).
-        for (var n = _publishedOnClosedChannel.Count; n > 0 && _publishedOnClosedChannel.TryDequeue(out var queued); n--)
-        {
-            if (!queued.CompletionSource.Task.IsCompleted) _publishedOnClosedChannel.Enqueue(queued);
-        }
-
-        // An abort during the loop above missed the messages it held.
-        if (ReopenWaitsAborted && !IsOpen) FailParkedMessages();
 
         // A channel that recovered by itself is not reopened here, so its unsent messages are not handed over.
         if (Channel is { IsOpen: true })
@@ -415,6 +407,17 @@ internal class PublisherConfirmChannel : PublisherChannel
             {
                 _republishQueue.Enqueue(unsent);
             }
+        }
+        else
+        {
+            // Drops publishes already cancelled or failed while the channel stays closed.
+            for (var pending = _publishedOnClosedChannel.Count; pending > 0 && _publishedOnClosedChannel.TryDequeue(out var unsent); pending--)
+            {
+                if (!unsent.CompletionSource.Task.IsCompleted) _publishedOnClosedChannel.Enqueue(unsent);
+            }
+
+            // An abort during the loop above missed the messages it held.
+            if (ReopenWaitsAborted) FailParkedMessages();
         }
 
         while (_republishQueue.TryDequeue(out var publisherConfirmMessage))

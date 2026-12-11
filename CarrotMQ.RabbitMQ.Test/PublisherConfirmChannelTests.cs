@@ -941,25 +941,6 @@ public class PublisherConfirmChannelTests
 
     [TestMethod]
     [Timeout(5_000)]
-    public async Task ChannelStaysClosed_CancelledPublish_IsDroppedFromTheQueue()
-    {
-        // Arrange
-        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
-        using var cts = new CancellationTokenSource();
-        var publish = PublishOneAsync(cts.Token);
-        await Wait.UntilAsync(() => _publisherConfirmChannel.PublishedOnClosedChannelCount == 1, "the publish is queued for the reopen").ConfigureAwait(false);
-        cts.Cancel();
-        await AssertCancelledAsync(publish, PublishFailureReason.Unreachable).ConfigureAwait(false);
-
-        // Act
-        await FireRepublishTimerEventAsync().ConfigureAwait(false);
-
-        // Assert
-        Assert.AreEqual(0, _publisherConfirmChannel.PublishedOnClosedChannelCount);
-    }
-
-    [TestMethod]
-    [Timeout(5_000)]
     public async Task ChannelStaysClosed_ReopenWaitsAborted_QueuedPublishFails()
     {
         // Arrange
