@@ -445,4 +445,30 @@ public class PublisherChannelTests
         // Assert
         await _rabbitChannel.Received(1).QueueDeclarePassiveAsync("queue", cts.Token).ConfigureAwait(false);
     }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task ChannelClosedByA404_CheckQueue_ThrowsInsteadOfReportingTheQueueMissing()
+    {
+        // Arrange
+        _connection.CreateChannelAsync(Arg.Any<CreateChannelOptions>(), Arg.Any<CancellationToken>())
+            .Returns<IChannel>(_ => throw new BrokerUnreachableException(new InvalidOperationException("broker down")));
+        _rabbitChannel.IsOpen.Returns(false);
+        _rabbitChannel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(
+            _rabbitChannel,
+            new ShutdownEventArgs(ShutdownInitiator.Peer, 404, "NOT_FOUND", 50, 10));
+
+        try
+        {
+            // Act
+            var check = _channel.CheckQueueAsync("existing-queue");
+
+            // Assert
+            await Assert.ThrowsExactlyAsync<AlreadyClosedException>(() => check).ConfigureAwait(false);
+        }
+        finally
+        {
+            MakeBrokerReachable();
+        }
+    }
 }

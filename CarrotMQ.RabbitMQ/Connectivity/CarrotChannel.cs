@@ -377,26 +377,24 @@ internal class CarrotChannel : ICarrotChannel
 
     private async Task<bool> CheckEntityAsync(Func<Task> checkEntity, CancellationToken cancellationToken)
     {
-        var entityExists = false;
+        // Outside the try: a 404 that closed the channel earlier says nothing about this entity.
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
             await checkEntity().ConfigureAwait(false);
 
-            entityExists = true;
+            return true;
+        }
+        catch (OperationInterruptedException e) when (e.ShutdownReason?.ReplyCode == 404)
+        {
+            // The broker closes the channel with 404 NOT_FOUND: the entity does not exist.
+            return false;
         }
         catch (OperationInterruptedException e)
         {
-            // channel is closed -> ChannelShutdown event
-            // throw all except 404 NOT_FOUND = entity does not exist
-            if (e.ShutdownReason?.ReplyCode != 404)
-            {
-                Logger.LogDebug(e, "Could not check entity");
+            Logger.LogDebug(e, "Could not check entity");
 
-                throw;
-            }
+            throw;
         }
-
-        return entityExists;
     }
 }
