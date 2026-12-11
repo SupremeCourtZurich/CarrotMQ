@@ -93,10 +93,18 @@ internal static class PublishFailure
 
     public static RetryLimitExceededException RetryLimitExceeded(PublisherConfirmMessage message, uint retryLimit)
     {
+        return RetryLimitExceeded(message, $"No publisher confirm after {retryLimit} retries.");
+    }
+
+    public static RetryLimitExceededException RetryTimeExceeded(PublisherConfirmMessage message, double retryTimeInMs)
+    {
+        return RetryLimitExceeded(message, $"No publisher confirm within {retryTimeInMs} ms.");
+    }
+
+    private static RetryLimitExceededException RetryLimitExceeded(PublisherConfirmMessage message, string text)
+    {
         var lastClose = (message.LastFailure as OperationInterruptedException)?.ShutdownReason;
-        var text = lastClose == null
-            ? $"No publisher confirm after {retryLimit} retries."
-            : $"No publisher confirm after {retryLimit} retries. Last close: {lastClose.ReplyCode} {lastClose.ReplyText}";
+        if (lastClose != null) text += $" Last close: {lastClose.ReplyCode} {lastClose.ReplyText}";
 
         return new RetryLimitExceededException(text, message.LastFailureReason, message.LastFailure);
     }

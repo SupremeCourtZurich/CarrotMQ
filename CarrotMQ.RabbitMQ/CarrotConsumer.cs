@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -34,7 +34,6 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
     private IConsumerChannel? _consumerChannel;
     private bool _disposed;
-    private int _disposing;
 
     public CarrotConsumer(
         QueueConfiguration queueConfig,
@@ -82,9 +81,7 @@ internal sealed class CarrotConsumer : IAsyncDisposable
         if (_disposed) return;
 
         var consumerChannel = await _brokerConnection.CreateConsumerChannelAsync().ConfigureAwait(false);
-        Interlocked.Exchange(ref _consumerChannel, consumerChannel);
-        // A dispose that started before the channel existed could not abort its waits.
-        if (Volatile.Read(ref _disposing) == 1) (consumerChannel as CarrotChannel)?.AbortReopenWaits();
+        _consumerChannel = consumerChannel;
         consumerChannel.UnregisteredAsync += ConsumerChannelUnregisteredAsync;
         await consumerChannel.ApplyConfigurations(_queueConfig, _bindingConfigs, token).ConfigureAwait(false);
 
@@ -166,10 +163,6 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        // A start waiting for its closed channel to reopen holds the lock taken below.
-        Interlocked.Exchange(ref _disposing, 1);
-        (Volatile.Read(ref _consumerChannel) as CarrotChannel)?.AbortReopenWaits();
-
         using var scope = await _consumerLock.LockAsync().ConfigureAwait(false);
 
         if (!_disposed)

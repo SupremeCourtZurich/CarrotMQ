@@ -974,6 +974,74 @@ public class PublisherConfirmChannelTests
 
     [TestMethod]
     [Timeout(5_000)]
+    public async Task ChannelStaysClosed_NoCancellableToken_FailsOnceTheRetryTimeIsUsedUp()
+    {
+        // Arrange
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        var publish = PublishOneAsync();
+        await Wait.UntilAsync(() => _publisherConfirmChannel.PublishedOnClosedChannelCount == 1, "the publish is queued for the reopen").ConfigureAwait(false);
+
+        // Act
+        _dateTimeProvider.Now.Returns(_dateTimeNow.AddMilliseconds(RetryTimeInMs() + 1));
+        await FireRepublishTimerEventAsync().ConfigureAwait(false);
+
+        // Assert
+        var exception = await Assert.ThrowsExactlyAsync<RetryLimitExceededException>(() => publish).ConfigureAwait(false);
+        Assert.AreEqual(PublishFailureReason.Unreachable, exception.Reason);
+        Assert.AreEqual(0, _publisherConfirmChannel.PublishedOnClosedChannelCount);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelStaysClosed_CancellableToken_KeepsWaitingAfterTheRetryTime()
+    {
+        // Arrange
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        using var cts = new CancellationTokenSource();
+        var publish = PublishOneAsync(cts.Token);
+        await Wait.UntilAsync(() => _publisherConfirmChannel.PublishedOnClosedChannelCount == 1, "the publish is queued for the reopen").ConfigureAwait(false);
+
+        // Act
+        _dateTimeProvider.Now.Returns(_dateTimeNow.AddMilliseconds(RetryTimeInMs() + 1));
+        await FireRepublishTimerEventAsync().ConfigureAwait(false);
+
+        // Assert
+        Assert.IsFalse(publish.IsCompleted, "The caller's token, not the retry time, bounds this publish.");
+        cts.Cancel();
+        await AssertCancelledAsync(publish, PublishFailureReason.Unreachable).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ClosedThenReopened_NoCancellableToken_TheClosedTimeCountsTowardsTheRetryTime()
+    {
+        // Arrange
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        var publish = PublishOneAsync();
+        await Wait.UntilAsync(() => _publisherConfirmChannel.PublishedOnClosedChannelCount == 1, "the publish is queued for the reopen").ConfigureAwait(false);
+        var reopenedAt = RetryTimeInMs() - 500;
+        _dateTimeProvider.Now.Returns(_dateTimeNow.AddMilliseconds(reopenedAt));
+        _channel.IsOpen.Returns(true);
+        await FireRepublishTimerEventAsync().ConfigureAwait(false);
+        await VerifyBasicPublishAsync(1).ConfigureAwait(false);
+
+        // Act
+        _dateTimeProvider.Now.Returns(_dateTimeNow.AddMilliseconds(reopenedAt + _publisherConfirmOptions.RetryIntervalInMs + 1));
+        await FireRepublishTimerEventAsync().ConfigureAwait(false);
+
+        // Assert
+        await Assert.ThrowsExactlyAsync<RetryLimitExceededException>(() => publish).ConfigureAwait(false);
+        await VerifyBasicPublishAsync(1).ConfigureAwait(false);
+    }
+
+    private double RetryTimeInMs()
+    {
+        return (_publisherConfirmOptions.RetryLimit + 1.0)
+            * ((double)_publisherConfirmOptions.RetryIntervalInMs + _publisherConfirmOptions.RepublishEvaluationIntervalInMs);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
     public async Task SerializationFails_TheConfirmSlotIsReleased()
     {
         // Arrange

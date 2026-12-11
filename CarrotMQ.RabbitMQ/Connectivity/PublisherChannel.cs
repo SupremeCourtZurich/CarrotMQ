@@ -28,26 +28,9 @@ internal class PublisherChannel : CarrotChannel, IPublisherChannel
         try
         {
             // A channel known to be closed is never handed a publish: the client might send it after its close-ok.
-            while (true)
+            using (await LockOpenChannelAsync(token).ConfigureAwait(false))
             {
-                Task reopened;
-                using (await ChannelLock.LockAsync(token).ConfigureAwait(false))
-                {
-                    if (IsDisposed) throw new ObjectDisposedException(nameof(PublisherChannel));
-
-                    if (IsOpen)
-                    {
-                        await PublishOnOpenChannelAsync(message, token).ConfigureAwait(false);
-
-                        return;
-                    }
-
-                    reopened = NextReopenAsync();
-                    if (IsOpen) continue;
-                    if (ReopenWaitsAborted) throw new ObjectDisposedException(nameof(PublisherChannel));
-                }
-
-                await CancellableWait.WaitAsync(reopened, token).ConfigureAwait(false);
+                await PublishOnOpenChannelAsync(message, token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException ex) when (token.IsCancellationRequested)

@@ -4,7 +4,6 @@ using CarrotMQ.Core.Telemetry;
 using CarrotMQ.RabbitMQ.Configuration.Exchanges;
 using CarrotMQ.RabbitMQ.Configuration.Queues;
 using CarrotMQ.RabbitMQ.Connectivity;
-using CarrotMQ.RabbitMQ.Serialization;
 using CarrotMQ.RabbitMQ.Test.Helper;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -17,56 +16,6 @@ public class CarrotConsumerManagerTests
 {
     private readonly IBrokerConnection _brokerConnection = Substitute.For<IBrokerConnection>();
     private CarrotAsyncEventHandler? _connectionClosing;
-
-    // BrokerConnection.CloseAsync awaits ConnectionClosing before it disposes the channels that would end the wait.
-    [TestMethod]
-    [Timeout(15_000)]
-    public async Task BrokerUnreachableWhileDeclaringExchanges_ConnectionClosing_Completes()
-    {
-        // Arrange
-        var publisherChannel = await CreatePublisherChannelOfAnUnreachableBrokerAsync().ConfigureAwait(false);
-        var start = CreateManagerWithOneExchange().StartConsumingAsync();
-
-        try
-        {
-            // Act
-            var closing = _connectionClosing!(_brokerConnection, EventArgs.Empty);
-
-            // Assert
-            var finished = await Task.WhenAny(closing, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
-            Assert.AreSame(closing, finished, "ConnectionClosing must not wait for a channel that only its caller's dispose would reopen.");
-        }
-        finally
-        {
-            await publisherChannel.DisposeAsync().ConfigureAwait(false);
-            await Task.WhenAny(start, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
-        }
-    }
-
-    [TestMethod]
-    [Timeout(15_000)]
-    public async Task BrokerUnreachableWhileDeclaringConsumerQueue_ConnectionClosing_Completes()
-    {
-        // Arrange
-        var consumerChannel = await CreateConsumerChannelOfAnUnreachableBrokerAsync().ConfigureAwait(false);
-        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(Substitute.For<IPublisherChannel>()));
-        var start = CreateManagerWithOneConsumer().StartConsumingAsync();
-
-        try
-        {
-            // Act
-            var closing = _connectionClosing!(_brokerConnection, EventArgs.Empty);
-
-            // Assert
-            var finished = await Task.WhenAny(closing, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
-            Assert.AreSame(closing, finished, "ConnectionClosing must not wait for a consumer channel that stays closed.");
-        }
-        finally
-        {
-            if (!consumerChannel.IsDisposed) await consumerChannel.DisposeAsync().ConfigureAwait(false);
-            await Task.WhenAny(start, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
-        }
-    }
 
     // CloseAsync holds the lock GetPublisherChannelAsync needs while it raises ConnectionClosing.
     [TestMethod]
@@ -196,26 +145,6 @@ public class CarrotConsumerManagerTests
 
         // Assert
         await closing.ConfigureAwait(false);
-    }
-
-    private async Task<IPublisherChannel> CreatePublisherChannelOfAnUnreachableBrokerAsync()
-    {
-        var publisherChannel = await UnreachableBroker.CreateChannelAsync(
-                connection => PublisherChannel.CreateAsync(connection, TimeSpan.FromHours(1), new ProtocolSerializer(), TestLoggerFactory.Instance))
-            .ConfigureAwait(false);
-        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(publisherChannel));
-
-        return publisherChannel;
-    }
-
-    private async Task<CarrotChannel> CreateConsumerChannelOfAnUnreachableBrokerAsync()
-    {
-        var consumerChannel = await UnreachableBroker.CreateChannelAsync(
-                connection => ConsumerChannel.CreateAsync(connection, TimeSpan.FromHours(1), new ProtocolSerializer(), TestLoggerFactory.Instance))
-            .ConfigureAwait(false);
-        _brokerConnection.CreateConsumerChannelAsync().Returns(Task.FromResult(consumerChannel));
-
-        return (CarrotChannel)consumerChannel;
     }
 
     private CarrotConsumerManager CreateManagerWithOneExchange()

@@ -78,6 +78,7 @@ The exception occurs in the following sequence:
 2. The broker sends a NACK (negative acknowledgement) or the confirmation times out.
 3. CarrotMQ enqueues the message for republishing and increments an internal retry counter.
 4. Once the counter exceeds `PublisherConfirmOptions.RetryLimit`, the exception is raised to the caller.
+5. A message without a TTL or `CancellationToken` also fails once its total retry time, including time with the channel closed, exceeds (`RetryLimit` + 1) × (`RetryIntervalInMs` + `RepublishEvaluationIntervalInMs`) ms.
 
 > [!NOTE]
 > When `RetryLimitExceededException` is thrown, the message **may or may not** have been delivered — the exception only means that delivery could not be **confirmed**. If delivery guarantees are critical, implement an outbox pattern or idempotency in the consumer.
@@ -129,12 +130,12 @@ catch (Exception ex) when (ex is OperationCanceledException or PublishFailedExce
 
 ### When Publisher Confirms Are Disabled
 
-If you disable publisher confirms via `MessageProperties { PublisherConfirm = false }`, `RetryLimitExceededException` is never thrown for that message. The broker does not acknowledge the send, and CarrotMQ returns once the message is sent. While the channel is closed, the publish waits for it to reopen, until the TTL or the `CancellationToken` ends the wait with the exceptions above, or forever without either.
+If you disable publisher confirms via `MessageProperties { PublisherConfirm = false }`, `RetryLimitExceededException` is never thrown for that message. The broker does not acknowledge the send, and CarrotMQ returns once the message is sent. On a closed channel, the publish throws `PublishFailedException` at once; its `Reason` is `Unreachable` when the connection was lost.
 
 ---
 
 ## Throughput Considerations
 
 - **`MaxConcurrentConfirms`** acts as a back-pressure mechanism. Lower values reduce memory usage; higher values allow more parallelism but consume more resources.
-- **`RetryIntervalInMs`** combined with **`RetryLimit`** bounds how long CarrotMQ retries a message while the channel is open: about `RetryLimit × RetryIntervalInMs` ms. Time spent with the channel closed does not count; use a TTL or `CancellationToken` to bound the total wait (see [While the Broker Is Unreachable](#while-the-broker-is-unreachable)).
+- **`RetryIntervalInMs`** combined with **`RetryLimit`** bounds how long CarrotMQ retries a message while the channel is open: about `RetryLimit × RetryIntervalInMs` ms. Time spent with the channel closed does not use up retries. Without a TTL or `CancellationToken`, the total retry time is capped at (`RetryLimit` + 1) × (`RetryIntervalInMs` + `RepublishEvaluationIntervalInMs`) ms, about 111 s by default, closed time included; set a TTL or token for a different bound (see [While the Broker Is Unreachable](#while-the-broker-is-unreachable)).
 - For high-throughput scenarios, consider increasing `MaxConcurrentConfirms` and reducing `RetryIntervalInMs` to keep the pipeline moving.

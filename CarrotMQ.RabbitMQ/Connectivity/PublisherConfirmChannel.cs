@@ -27,6 +27,7 @@ internal class PublisherConfirmChannel : PublisherChannel
     private readonly ConcurrentQueue<PublisherConfirmMessage> _publishedOnClosedChannel = new();
     private readonly ConcurrentQueue<PublisherConfirmMessage> _republishQueue = new();
     private readonly uint _retryIntervalInMs;
+    private readonly double _retryTimeInMs;
     private readonly AsyncLock _tailSeqNoLock = new();
     private readonly IIntervalTimer _timer;
 
@@ -34,6 +35,7 @@ internal class PublisherConfirmChannel : PublisherChannel
     /// Sequence number of the latest published message
     /// </summary>
     private ulong _lastPublishedSeqNo;
+    private int _reopenWaitsAborted;
 
     /// <summary>
     /// Sequence number of the oldest unconfirmed message or a future message to confirm if there are no current messages to
@@ -57,6 +59,8 @@ internal class PublisherConfirmChannel : PublisherChannel
         _outstandingConfirmsCount = new SemaphoreSlim(options.MaxConcurrentConfirms);
         _retryIntervalInMs = options.RetryIntervalInMs;
         _maxRetries = options.RetryLimit;
+        // Caps retries without a cancellable token, closed time included; on an open channel the count ends them first.
+        _retryTimeInMs = (options.RetryLimit + 1.0) * ((double)options.RetryIntervalInMs + options.RepublishEvaluationIntervalInMs);
     }
 
     /// <summary>
@@ -113,7 +117,10 @@ internal class PublisherConfirmChannel : PublisherChannel
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
     /// </exception>
     /// <exception cref="ObjectDisposedException">Thrown when the channel is disposed before the publish completed.</exception>
-    /// <exception cref="RetryLimitExceededException">Thrown when the message was not confirmed within the retry limit.</exception>
+    /// <exception cref="RetryLimitExceededException">
+    /// Thrown when the message was not confirmed within the retry limit, or, when <paramref name="token" /> cannot be
+    /// cancelled, within the retry time, which includes time with the channel closed.
+    /// </exception>
     public override async Task PublishAsync(CarrotMessage message, CancellationToken token)
     {
         using (var slotWait = CancellationTokenSource.CreateLinkedTokenSource(token, _disposeCts.Token))
@@ -153,6 +160,7 @@ internal class PublisherConfirmChannel : PublisherChannel
         var basicProperties = CreateBasicProperties(message.Header);
         string payload = ProtocolSerializer.Serialize(message, basicProperties);
         var confirmMessage = new PublisherConfirmMessage(payload, message.Header, basicProperties, tcs, token);
+        if (!token.CanBeCanceled) confirmMessage.RetryDeadline = _dateTimeProvider.Now.AddMilliseconds(_retryTimeInMs);
 #if NET
         var reg = token.Register(() => { confirmMessage.CompletionSource.TrySetCanceled(); });
         await using var unused = reg.ConfigureAwait(false);
@@ -252,10 +260,21 @@ internal class PublisherConfirmChannel : PublisherChannel
         }
     }
 
-    /// <inheritdoc />
-    internal override void AbortReopenWaits()
+    private bool ReopenWaitsAborted => Volatile.Read(ref _reopenWaitsAborted) == 1;
+
+    private bool RetryTimeUsedUp(PublisherConfirmMessage message)
     {
-        base.AbortReopenWaits();
+        return message.RetryDeadline is { } deadline && _dateTimeProvider.Now >= deadline;
+    }
+
+    /// <summary>
+    /// Fails the messages waiting for the closed channel to reopen, and every message parked later, with
+    /// <see cref="ObjectDisposedException" />. Called when the connection starts closing, before the channel is disposed.
+    /// </summary>
+    internal void AbortReopenWaits()
+    {
+        // A full fence, so the IsOpen read below cannot move before it.
+        Interlocked.Exchange(ref _reopenWaitsAborted, 1);
         if (!IsOpen) FailParkedMessages();
     }
 
@@ -413,6 +432,7 @@ internal class PublisherConfirmChannel : PublisherChannel
             // Drops publishes already cancelled or failed while the channel stays closed.
             for (var pending = _publishedOnClosedChannel.Count; pending > 0 && _publishedOnClosedChannel.TryDequeue(out var unsent); pending--)
             {
+                if (RetryTimeUsedUp(unsent)) unsent.CompletionSource.TrySetException(PublishFailure.RetryTimeExceeded(unsent, _retryTimeInMs));
                 if (!unsent.CompletionSource.Task.IsCompleted) _publishedOnClosedChannel.Enqueue(unsent);
             }
 
@@ -437,6 +457,13 @@ internal class PublisherConfirmChannel : PublisherChannel
         if (confirmMessage.RepublishCount > _maxRetries)
         {
             confirmMessage.CompletionSource.TrySetException(PublishFailure.RetryLimitExceeded(confirmMessage, _maxRetries));
+
+            return;
+        }
+
+        if (RetryTimeUsedUp(confirmMessage))
+        {
+            confirmMessage.CompletionSource.TrySetException(PublishFailure.RetryTimeExceeded(confirmMessage, _retryTimeInMs));
 
             return;
         }

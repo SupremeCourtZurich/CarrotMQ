@@ -337,8 +337,8 @@ public sealed class BrokerConnection : IBrokerConnection
 
         if (_connection != null)
         {
-            // ConnectionClosing drains handlers that may wait on these channels, which only their dispose would end.
-            AbortReopenWaits(_publisherChannelWithConfirms, _publisherChannelWithoutConfirms, _directReplyChannel, _directReplyConfirmChannel);
+            // ConnectionClosing drains handlers that may wait for a confirm channel to reopen, which only its dispose would end.
+            AbortReopenWaits(_publisherChannelWithConfirms, _directReplyConfirmChannel);
 
             if (ConnectionClosing != null)
             {
@@ -382,7 +382,7 @@ public sealed class BrokerConnection : IBrokerConnection
     {
         foreach (var channel in channels)
         {
-            (channel as CarrotChannel)?.AbortReopenWaits();
+            (channel as PublisherConfirmChannel)?.AbortReopenWaits();
         }
     }
 
