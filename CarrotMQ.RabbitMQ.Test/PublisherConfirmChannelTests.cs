@@ -34,6 +34,8 @@ public class PublisherConfirmChannelTests
     private int _channelDeliveryTagCounter;
 #endif
     private PublisherConfirmChannel _publisherConfirmChannel = null!;
+    private bool _disposed;
+    private volatile ShutdownEventArgs? _mainChannelClosedBy;
 
     [TestInitialize]
     public async Task Initialize()
@@ -74,7 +76,7 @@ public class PublisherConfirmChannelTests
     [TestCleanup]
     public async Task Cleanup()
     {
-        await _publisherConfirmChannel.DisposeAsync().ConfigureAwait(false);
+        if (!_disposed) await _publisherConfirmChannel.DisposeAsync().ConfigureAwait(false);
     }
 
     [TestMethod]
@@ -287,6 +289,30 @@ public class PublisherConfirmChannelTests
 
     [TestMethod]
     [Timeout(5_000)]
+    public async Task PublishedOnAClosedChannelThatRecoversByItself_AllAreRepublishedOnceItIsOpen()
+    {
+        // Arrange
+        var connectionForced = new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED");
+        _channel.IsOpen.Returns(false);
+        MainChannelRejectsPublishes(connectionForced);
+        _channel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(null, connectionForced);
+        var first = PublishOneAsync();
+        var second = PublishOneAsync();
+
+        // Act
+        MainChannelAcceptsPublishes();
+        _channel.IsOpen.Returns(true);
+        await FireRepublishTimerEventAsync().ConfigureAwait(false);
+        AckMessage(1);
+        AckMessage(2);
+        await Task.WhenAll(first, second).ConfigureAwait(false);
+
+        // Assert
+        await VerifyBasicPublishAsync(4).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
     public async Task RetryLimitReachedWithoutAClose_FailsWithAnUnknownReason()
     {
         // Arrange
@@ -410,6 +436,154 @@ public class PublisherConfirmChannelTests
 
     [TestMethod]
     [Timeout(5_000)]
+    public async Task ChannelRecoveredByTheClient_TimedOutMessagesRepublished_MultipleAckConfirmsThem()
+    {
+        // Arrange
+        var tasks = PublishAsync(3, CancellationToken.None);
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        await RepublishAsync(1).ConfigureAwait(false);
+        ClientReopensTheChannelWithNewSequenceNumbers();
+
+        // Act
+        await RepublishAsync(1, roundsDone: 1).ConfigureAwait(false);
+        AckMessage((ulong)_channelDeliveryTagCounter, multiAck: true);
+
+        // Assert
+        await Wait.UntilAsync(() => tasks.All(t => t.IsCompleted), "the republished messages are confirmed").ConfigureAwait(false);
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task ChannelRecoveredByTheClient_PublishBeforeTheRetryInterval_AllMessagesAreConfirmed()
+    {
+        // Arrange
+        var outstanding = PublishAsync(3, CancellationToken.None);
+        BrokerClosesTheChannelAndClientRecoversIt(new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED"));
+        ClientReopensTheChannelWithNewSequenceNumbers();
+        var next = PublishAsync(1, CancellationToken.None).Single();
+
+        // Act
+        AckMessage(1);
+        await RepublishAsync(1).ConfigureAwait(false);
+        AckMessage((ulong)_channelDeliveryTagCounter, multiAck: true);
+
+        // Assert
+        Task[] all = [.. outstanding, next];
+        await Wait.UntilAsync(() => all.All(t => t.IsCompleted), "every message is confirmed").ConfigureAwait(false);
+        await Task.WhenAll(all).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task MaxConcurrentConfirmsReached_DisposedWhileWaitingForASlot_PublishFails()
+    {
+        // Arrange
+        await RecreateChannelAsync(options => options.MaxConcurrentConfirms = 1).ConfigureAwait(false);
+        var unconfirmed = PublishAsync(1, CancellationToken.None).Single();
+        var waiting = PublishOneAsync();
+
+        // Act
+        _disposed = true;
+        await _publisherConfirmChannel.DisposeAsync().ConfigureAwait(false);
+
+        // Assert
+        await Wait.UntilAsync(() => unconfirmed.IsCompleted && waiting.IsCompleted, "both publishes complete once the channel is disposed")
+            .ConfigureAwait(false);
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => waiting).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task DisposedWhileWaitingForTheConfirm_PublishFails()
+    {
+        // Arrange
+        var publish = PublishAsync(1, CancellationToken.None).Single();
+
+        // Act
+        _disposed = true;
+        await _publisherConfirmChannel.DisposeAsync().ConfigureAwait(false);
+
+        // Assert
+        await Wait.UntilAsync(() => publish.IsCompleted, "the unconfirmed publish completes once the channel is disposed").ConfigureAwait(false);
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => publish).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task PublishFailsMidSend_NextPublishReusesTheSequenceNumber_InFlightMessagesAreNotRepublished()
+    {
+        // Arrange
+        var inFlight = PublishAsync(1, CancellationToken.None).Single();
+        NextSendFailsAndGivesItsSequenceNumberBack();
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => PublishOneAsync()).ConfigureAwait(false);
+        var next = PublishAsync(1, CancellationToken.None).Single();
+
+        // Act
+        AckMessage(2, multiAck: true);
+
+        // Assert
+        await Wait.UntilAsync(() => inFlight.IsCompleted && next.IsCompleted, "both sent messages are confirmed").ConfigureAwait(false);
+        await RepublishAsync(1).ConfigureAwait(false);
+        await VerifyBasicPublishAsync(3).ConfigureAwait(false);
+    }
+
+    // The client gives the sequence number of a failed send back to the next publish.
+    private void NextSendFailsAndGivesItsSequenceNumberBack()
+    {
+        var failNextSend = true;
+#if NET
+        _channel.GetNextPublishSequenceNumberAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => Volatile.Read(ref failNextSend) ? _channelDeliveryTagCounter + 1 : Interlocked.Increment(ref _channelDeliveryTagCounter));
+#else
+        _channel.GetNextPublishSequenceNumberAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => (ulong)(Volatile.Read(ref failNextSend) ? _channelDeliveryTagCounter + 1 : Interlocked.Increment(ref _channelDeliveryTagCounter)));
+#endif
+        _channel.When(async c => await c.BasicPublishAsync(
+                    Arg.Any<string>(),
+                    Arg.Any<string>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<BasicProperties>(),
+                    Arg.Any<ReadOnlyMemory<byte>>(),
+                    Arg.Any<CancellationToken>())
+                .ConfigureAwait(false))
+            .Do(_ =>
+            {
+                if (!Volatile.Read(ref failNextSend)) return;
+
+                Volatile.Write(ref failNextSend, false);
+                throw new InvalidOperationException("send failed");
+            });
+    }
+
+    // The client recovers a channel as a new channel, whose publish sequence numbers start at 1 again.
+    private void ClientReopensTheChannelWithNewSequenceNumbers()
+    {
+        _channelDeliveryTagCounter = 0;
+        _channel.IsOpen.Returns(true);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task MultipleAckCoversACancelledPublish_LaterPublishesAreConfirmed()
+    {
+        // Arrange
+        using var cts = new CancellationTokenSource();
+        var cancelled = PublishAsync(1, cts.Token).Single();
+        var later = PublishAsync(2, CancellationToken.None);
+        cts.Cancel();
+        await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => cancelled).ConfigureAwait(false);
+
+        // Act
+        AckMessage(3, multiAck: true);
+
+        // Assert
+        await Wait.UntilAsync(() => later.All(t => t.IsCompleted), "the later publishes are confirmed").ConfigureAwait(false);
+        await Task.WhenAll(later).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
     public async Task TokenCancelledWhileWaitingForTheConfirm_FailsWithAnUnknownReason()
     {
         // Arrange
@@ -456,6 +630,31 @@ public class PublisherConfirmChannelTests
 
         // Assert
         await AssertCancelledAsync(waiting, PublishFailureReason.Unknown).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task PublishesCancelledWhileTheChannelStaysClosed_AreNotKept()
+    {
+        // Arrange
+        var connectionForced = new ShutdownEventArgs(ShutdownInitiator.Peer, 320, "CONNECTION_FORCED");
+        _channel.IsOpen.Returns(false);
+        MainChannelRejectsPublishes(connectionForced);
+        _channel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(null, connectionForced);
+        for (var i = 0; i < 3; i++)
+        {
+            using var cts = new CancellationTokenSource();
+            var publish = PublishOneAsync(cts.Token);
+            await Wait.UntilAsync(() => _publisherConfirmChannel.PublishedOnClosedChannelCount == i + 1, "publish parked").ConfigureAwait(false);
+            cts.Cancel();
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(() => publish).ConfigureAwait(false);
+        }
+
+        // Act
+        await FireRepublishTimerEventAsync().ConfigureAwait(false);
+
+        // Assert
+        Assert.AreEqual(0, _publisherConfirmChannel.PublishedOnClosedChannelCount);
     }
 
     private static async Task AssertCancelledAsync(Task publish, PublishFailureReason reason)
@@ -512,6 +711,39 @@ public class PublisherConfirmChannelTests
     private Task PublishOneAsync(CancellationToken token = default)
     {
         return _publisherConfirmChannel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), token);
+    }
+
+    // Like a channel the broker already closed: each publish throws and the sequence number does not advance.
+    private void MainChannelRejectsPublishes(ShutdownEventArgs reason)
+    {
+        var seqNo = (ulong)_channelDeliveryTagCounter + 1;
+        _mainChannelClosedBy = reason;
+        _channel.GetNextPublishSequenceNumberAsync(Arg.Any<CancellationToken>())
+            .Returns(_ => _mainChannelClosedBy != null ? seqNo : (ulong)Interlocked.Increment(ref _channelDeliveryTagCounter));
+        _channel.When(async c => await c.BasicPublishAsync(
+                    Arg.Any<string>(),
+                    Arg.Any<string>(),
+                    Arg.Any<bool>(),
+                    Arg.Any<BasicProperties>(),
+                    Arg.Any<ReadOnlyMemory<byte>>(),
+                    Arg.Any<CancellationToken>())
+                .ConfigureAwait(false))
+            .Do(_ =>
+            {
+                if (_mainChannelClosedBy is { } closedBy) throw new AlreadyClosedException(closedBy);
+            });
+    }
+
+    // A close below 400 is left to the client's own recovery, so CarrotMQ does not reopen the channel itself.
+    private void BrokerClosesTheChannelAndClientRecoversIt(ShutdownEventArgs close)
+    {
+        _channel.IsOpen.Returns(false);
+        _channel.ChannelShutdownAsync += Raise.Event<ShutdownAsyncEventHandler>(_channel, close);
+    }
+
+    private void MainChannelAcceptsPublishes()
+    {
+        _mainChannelClosedBy = null;
     }
 
     private void RefuseMainChannel()
@@ -675,4 +907,38 @@ public class PublisherConfirmChannelTests
         _channel.Received().BasicNacksAsync += Arg.Any<NAckAsyncEventHandler>();
     }
 
+    [TestMethod]
+    [Timeout(5_000)]
+    public async Task SerializationFails_TheConfirmSlotIsReleased()
+    {
+        // Arrange
+        var serializer = Substitute.For<IProtocolSerializer>();
+        serializer.Serialize(Arg.Any<CarrotMessage>(), Arg.Any<BasicProperties>())
+            .Returns(_ => throw new InvalidOperationException("not serializable"), _ => "payload");
+        var channel = await PublisherConfirmChannel.CreateAsync(
+                _connection,
+                TimeSpan.FromSeconds(2),
+                new PublisherConfirmOptions { MaxConcurrentConfirms = 1 },
+                serializer,
+                TestLoggerFactory.Instance,
+                _intervalTimer,
+                _dateTimeProvider)
+            .ConfigureAwait(false);
+
+        try
+        {
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), CancellationToken.None))
+                .ConfigureAwait(false);
+
+            // Act
+            _ = channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), CancellationToken.None);
+
+            // Assert
+            await WaitForCallsAsync(_channel, nameof(IChannel.BasicPublishAsync), 1).ConfigureAwait(false);
+        }
+        finally
+        {
+            await channel.DisposeAsync().ConfigureAwait(false);
+        }
+    }
 }

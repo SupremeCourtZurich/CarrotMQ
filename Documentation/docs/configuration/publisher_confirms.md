@@ -136,5 +136,5 @@ If you disable publisher confirms via `MessageProperties { PublisherConfirm = fa
 ## Throughput Considerations
 
 - **`MaxConcurrentConfirms`** acts as a back-pressure mechanism. Lower values reduce memory usage; higher values allow more parallelism but consume more resources.
-- **`RetryIntervalInMs`** combined with **`RetryLimit`** determines the maximum time CarrotMQ will spend attempting to deliver a single message: `RetryLimit × RetryIntervalInMs` ms.
+- **`RetryIntervalInMs`** combined with **`RetryLimit`** bounds how long CarrotMQ retries a message while the channel is open: about `RetryLimit × RetryIntervalInMs` ms. Time spent with the channel closed does not count; use a TTL or `CancellationToken` to bound the total wait (see [While the Broker Is Unreachable](#while-the-broker-is-unreachable)).
 - For high-throughput scenarios, consider increasing `MaxConcurrentConfirms` and reducing `RetryIntervalInMs` to keep the pipeline moving.

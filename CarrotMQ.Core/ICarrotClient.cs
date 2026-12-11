@@ -38,6 +38,10 @@ public interface ICarrotClient
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if CarrotMQ's connection is closed or disposed (e.g. at host shutdown) while the publish is still waiting
+    /// for a confirm or for the channel to reopen. A lost connection to the broker does not cause it.
+    /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
     /// </exception>
@@ -71,6 +75,10 @@ public interface ICarrotClient
     /// Thrown if no connection to the broker could be established within the initial connection timeout, or, without
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if CarrotMQ's connection is closed or disposed (e.g. at host shutdown) while the publish is still waiting
+    /// for a confirm or for the channel to reopen. A lost connection to the broker does not cause it.
     /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
@@ -112,6 +120,10 @@ public interface ICarrotClient
     /// Thrown if no connection to the broker could be established within the initial connection timeout, or, without
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if CarrotMQ's connection is closed or disposed (e.g. at host shutdown) while the publish is still waiting
+    /// for a confirm or for the channel to reopen. A lost connection to the broker does not cause it.
     /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
@@ -155,6 +167,10 @@ public interface ICarrotClient
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if CarrotMQ's connection is closed or disposed (e.g. at host shutdown) while the publish is still waiting
+    /// for a confirm or for the channel to reopen. A lost connection to the broker does not cause it.
+    /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
     /// </exception>
@@ -194,6 +210,10 @@ public interface ICarrotClient
     /// Thrown if no connection to the broker could be established within the initial connection timeout, or, without
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if CarrotMQ's connection is closed or disposed (e.g. at host shutdown) while the publish is still waiting
+    /// for a confirm or for the channel to reopen. A lost connection to the broker does not cause it.
     /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
@@ -236,6 +256,10 @@ public interface ICarrotClient
     /// Thrown if no connection to the broker could be established within the initial connection timeout, or, without
     /// publisher confirms, the channel was closed while the message was being sent.
     /// <see cref="PublishFailedException.Reason" /> tells whether the broker was unreachable.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if CarrotMQ's connection is closed or disposed (e.g. at host shutdown) while the publish is still waiting
+    /// for a confirm or for the channel to reopen. A lost connection to the broker does not cause it.
     /// </exception>
     /// <exception cref="RetryLimitExceededException">
     /// Thrown if the message could not be confirmed within the defined number of retries.
