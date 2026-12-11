@@ -147,6 +147,35 @@ public class CarrotConsumerManagerTests
         await closing.ConfigureAwait(false);
     }
 
+    // Consumers that started before the host stopped must not outlive the stop.
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task FirstConsumerStartedSecondStillWaiting_StartTokenCancelled_StopsTheFirstConsumer()
+    {
+        // Arrange
+        var startedChannel = Substitute.For<IConsumerChannel>();
+        var secondRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(Substitute.For<IPublisherChannel>()));
+        _brokerConnection.CreateConsumerChannelAsync()
+            .Returns(
+                _ => Task.FromResult(startedChannel),
+                _ =>
+                {
+                    secondRequested.TrySetResult(true);
+                    return new TaskCompletionSource<IConsumerChannel>().Task;
+                });
+        using var cts = new CancellationTokenSource();
+        var start = CreateManagerWithTwoConsumers().StartConsumingAsync(cts.Token);
+        await secondRequested.Task.ConfigureAwait(false);
+
+        // Act
+        cts.Cancel();
+
+        // Assert
+        await Assert.ThrowsAsync<OperationCanceledException>(() => start).ConfigureAwait(false);
+        await startedChannel.Received(1).DisposeAsync().ConfigureAwait(false);
+    }
+
     private CarrotConsumerManager CreateManagerWithOneExchange()
     {
         var bindings = new BindingCollection();
@@ -161,6 +190,16 @@ public class CarrotConsumerManagerTests
         var bindings = new BindingCollection();
         var queues = new QueueCollection();
         queues.AddClassic("queue").WithConsumer();
+
+        return CreateManager(bindings, new ExchangeCollection(bindings), queues);
+    }
+
+    private CarrotConsumerManager CreateManagerWithTwoConsumers()
+    {
+        var bindings = new BindingCollection();
+        var queues = new QueueCollection();
+        queues.AddClassic("queue-1").WithConsumer();
+        queues.AddClassic("queue-2").WithConsumer();
 
         return CreateManager(bindings, new ExchangeCollection(bindings), queues);
     }

@@ -112,29 +112,45 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
         var publisherChannel = await CancellableWait.WaitAsync(_brokerConnection.GetPublisherChannelAsync(), token).ConfigureAwait(false);
         await CancellableWait.WaitAsync(publisherChannel.DeclareExchangesAsync(_exchangeCollection, token), token).ConfigureAwait(false);
 
-        foreach (var queueConsumerConfig in _queueCollection.GetQueueConfigurations())
+        var started = new List<CarrotConsumer>();
+        try
         {
-            var bindingsForCurrentQueue = _bindingCollection.GetBindingsForQueue(queueConsumerConfig.QueueName);
-
-            if (queueConsumerConfig.ConsumerConfiguration != null)
+            foreach (var queueConsumerConfig in _queueCollection.GetQueueConfigurations())
             {
-                var carrotConsumer = new CarrotConsumer(
-                    queueConsumerConfig,
-                    bindingsForCurrentQueue,
-                    _messageDistributor,
-                    _brokerConnection,
-                    _loggerFactory.CreateLogger<CarrotConsumer>(),
-                    _carrotMetricsRecorder,
-                    _carrotTracingOptions);
-                _consumers.Add(carrotConsumer);
+                var bindingsForCurrentQueue = _bindingCollection.GetBindingsForQueue(queueConsumerConfig.QueueName);
 
-                await CancellableWait.WaitAsync(carrotConsumer.InitializeAsync(token), token).ConfigureAwait(false);
+                if (queueConsumerConfig.ConsumerConfiguration != null)
+                {
+                    var carrotConsumer = new CarrotConsumer(
+                        queueConsumerConfig,
+                        bindingsForCurrentQueue,
+                        _messageDistributor,
+                        _brokerConnection,
+                        _loggerFactory.CreateLogger<CarrotConsumer>(),
+                        _carrotMetricsRecorder,
+                        _carrotTracingOptions);
+                    _consumers.Add(carrotConsumer);
+
+                    await CancellableWait.WaitAsync(carrotConsumer.InitializeAsync(token), token).ConfigureAwait(false);
+                    started.Add(carrotConsumer);
+                }
+                else
+                {
+                    await CancellableWait.WaitAsync(publisherChannel.ApplyConfigurations(queueConsumerConfig, bindingsForCurrentQueue, token), token)
+                        .ConfigureAwait(false);
+                }
             }
-            else
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // The consumer still starting holds its own lock; the connection close disposes it.
+            foreach (var consumer in started)
             {
-                await CancellableWait.WaitAsync(publisherChannel.ApplyConfigurations(queueConsumerConfig, bindingsForCurrentQueue, token), token)
-                    .ConfigureAwait(false);
+                await consumer.DisposeAsync().ConfigureAwait(false);
+                _consumers.Remove(consumer);
             }
+
+            throw;
         }
 
         _logger.LogDebug("Consumers started.");

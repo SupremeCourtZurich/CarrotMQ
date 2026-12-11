@@ -26,7 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Closing the connection no longer hangs while the broker is unreachable: consumers still being started stop,
   publishes with confirms waiting for a channel to reopen fail, and `IBrokerConnection.ConnectAsync` calls still
   waiting for the connection throw `ObjectDisposedException`.
-- Stopping the host no longer waits for its `ShutdownTimeout` while the consumers are still being started.
+- Stopping the host no longer waits for its `ShutdownTimeout` while the consumers are still being started; the
+  consumers that had already started are stopped.
 
 ### ⚠ Breaking changes
 - A publish cancelled by its TTL or the caller's token throws `OperationCanceledException` with a
