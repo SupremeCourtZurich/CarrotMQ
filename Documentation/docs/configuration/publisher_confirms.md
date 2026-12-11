@@ -129,7 +129,7 @@ catch (Exception ex) when (ex is OperationCanceledException or PublishFailedExce
 
 ### When Publisher Confirms Are Disabled
 
-If you disable publisher confirms via `MessageProperties { PublisherConfirm = false }`, `RetryLimitExceededException` is never thrown for that message. The broker does not acknowledge the send, and CarrotMQ returns once the message is sent. While the channel is closed, the publish waits for it to reopen, until the TTL or the `CancellationToken` ends the wait with the exceptions above.
+If you disable publisher confirms via `MessageProperties { PublisherConfirm = false }`, `RetryLimitExceededException` is never thrown for that message. The broker does not acknowledge the send, and CarrotMQ returns once the message is sent. While the channel is closed, the publish waits for it to reopen, until the TTL or the `CancellationToken` ends the wait with the exceptions above, or forever without either.
 
 ---
 

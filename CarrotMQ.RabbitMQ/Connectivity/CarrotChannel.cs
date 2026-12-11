@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -177,7 +177,8 @@ internal class CarrotChannel : ICarrotChannel
         bool durable,
         bool exclusive,
         bool autoDelete,
-        IDictionary<string, object?>? arguments = null)
+        IDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default)
     {
         Logger.LogInformation(
             "Declaring queue {QueueName} durable:{Durable} exclusive:{Exclusive} autodelete:{Autodelete}",
@@ -186,35 +187,36 @@ internal class CarrotChannel : ICarrotChannel
             exclusive,
             autoDelete);
 
-        using var scope = await LockOpenChannelAsync().ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
 
-        var declareOk = await Channel!.QueueDeclareAsync(queueName, durable, exclusive, autoDelete, arguments).ConfigureAwait(false);
+        var declareOk = await Channel!.QueueDeclareAsync(queueName, durable, exclusive, autoDelete, arguments, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
 
         Logger.LogInformation("Queue {QueueName} declared.", declareOk.QueueName);
     }
 
     /// <inheritdoc />
-    public async Task ApplyConfigurations(QueueConfiguration queueConfig, IList<BindingConfiguration> bindings)
+    public async Task ApplyConfigurations(QueueConfiguration queueConfig, IList<BindingConfiguration> bindings, CancellationToken cancellationToken = default)
     {
         if (queueConfig.DeclareQueue)
         {
-            await DeclareQueueAsync(queueConfig.QueueName, queueConfig.Durable, queueConfig.Exclusive, queueConfig.AutoDelete, queueConfig.Arguments)
+            await DeclareQueueAsync(queueConfig.QueueName, queueConfig.Durable, queueConfig.Exclusive, queueConfig.AutoDelete, queueConfig.Arguments, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         foreach (var binding in bindings)
         {
-            await BindQueueAsync(queueConfig.QueueName, binding.Exchange, binding.RoutingKey).ConfigureAwait(false);
+            await BindQueueAsync(queueConfig.QueueName, binding.Exchange, binding.RoutingKey, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
     }
 
     /// <inheritdoc />
-    public async Task DeleteQueueAsync(string queueName)
+    public async Task DeleteQueueAsync(string queueName, CancellationToken cancellationToken = default)
     {
         Logger.LogInformation("Delete queue {QueueName}", queueName);
 
-        using var scope = await LockOpenChannelAsync().ConfigureAwait(false);
-        await Channel!.QueueDeleteAsync(queueName).ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        await Channel!.QueueDeleteAsync(queueName, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -223,29 +225,32 @@ internal class CarrotChannel : ICarrotChannel
         string exchangeType,
         bool durable,
         bool autoDelete,
-        IDictionary<string, object?>? arguments = null)
+        IDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default)
     {
         Logger.LogInformation("Declaring exchange {ExchangeName}", exchangeName);
 
-        using var scope = await LockOpenChannelAsync().ConfigureAwait(false);
-        await Channel!.ExchangeDeclareAsync(exchangeName, exchangeType, durable, autoDelete, arguments).ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        await Channel!.ExchangeDeclareAsync(exchangeName, exchangeType, durable, autoDelete, arguments, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
     }
 
-    public async Task DeclareExchangesAsync(ExchangeCollection exchangeCollection)
+    public async Task DeclareExchangesAsync(ExchangeCollection exchangeCollection, CancellationToken cancellationToken = default)
     {
         foreach (var exchange in exchangeCollection.GetExchangeConfigurations())
         {
-            await DeclareExchangeAsync(exchange.Name, exchange.Type, exchange.Durable, exchange.AutoDelete, exchange.Arguments).ConfigureAwait(false);
+            await DeclareExchangeAsync(exchange.Name, exchange.Type, exchange.Durable, exchange.AutoDelete, exchange.Arguments, cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
     /// <inheritdoc />
-    public async Task DeleteExchangeAsync(string exchangeName, bool ifUnused = false)
+    public async Task DeleteExchangeAsync(string exchangeName, bool ifUnused = false, CancellationToken cancellationToken = default)
     {
         Logger.LogInformation("Delete exchange {ExchangeName}", exchangeName);
 
-        using var scope = await LockOpenChannelAsync().ConfigureAwait(false);
-        await Channel!.ExchangeDeleteAsync(exchangeName, ifUnused).ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        await Channel!.ExchangeDeleteAsync(exchangeName, ifUnused, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -253,7 +258,8 @@ internal class CarrotChannel : ICarrotChannel
         string queueName,
         string exchange,
         string routingKey,
-        IDictionary<string, object?>? arguments = null)
+        IDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default)
     {
         Logger.LogInformation(
             "Declaring binding from exchange {Exchange} to queue {QueueName} with bindingKey {RoutingKey}",
@@ -261,16 +267,16 @@ internal class CarrotChannel : ICarrotChannel
             queueName,
             routingKey);
 
-        using var scope = await LockOpenChannelAsync().ConfigureAwait(false);
-        await Channel!.QueueBindAsync(queueName, exchange, routingKey, arguments).ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        await Channel!.QueueBindAsync(queueName, exchange, routingKey, arguments, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public async Task<bool> CheckQueueAsync(string queueName)
+    public async Task<bool> CheckQueueAsync(string queueName, CancellationToken cancellationToken = default)
     {
         Logger.LogDebug("Checking queue {QueueName}", queueName);
 
-        var queueExists = await CheckEntityAsync(async () => await Channel!.QueueDeclarePassiveAsync(queueName).ConfigureAwait(false))
+        var queueExists = await CheckEntityAsync(async () => await Channel!.QueueDeclarePassiveAsync(queueName, cancellationToken).ConfigureAwait(false), cancellationToken)
             .ConfigureAwait(false);
 
         Logger.LogDebug("Queue {QueueName} exists = {QueueExists}", queueName, queueExists);
@@ -279,11 +285,11 @@ internal class CarrotChannel : ICarrotChannel
     }
 
     /// <inheritdoc />
-    public async Task<bool> CheckExchangeAsync(string exchangeName)
+    public async Task<bool> CheckExchangeAsync(string exchangeName, CancellationToken cancellationToken = default)
     {
         Logger.LogDebug("check exchange {ExchangeName}", exchangeName);
 
-        var exchangeExists = await CheckEntityAsync(async () => await Channel!.ExchangeDeclarePassiveAsync(exchangeName).ConfigureAwait(false))
+        var exchangeExists = await CheckEntityAsync(async () => await Channel!.ExchangeDeclarePassiveAsync(exchangeName, cancellationToken).ConfigureAwait(false), cancellationToken)
             .ConfigureAwait(false);
 
         Logger.LogDebug("Exchange {ExchangeName} exists = {ExchangeExists}", exchangeName, exchangeExists);
@@ -436,12 +442,12 @@ internal class CarrotChannel : ICarrotChannel
         Logger.LogDebug("Channel recovered");
     }
 
-    private async Task<bool> CheckEntityAsync(Func<Task> checkEntity)
+    private async Task<bool> CheckEntityAsync(Func<Task> checkEntity, CancellationToken cancellationToken)
     {
         var entityExists = false;
         try
         {
-            using var scope = await LockOpenChannelAsync().ConfigureAwait(false);
+            using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
             await checkEntity().ConfigureAwait(false);
 
             entityExists = true;

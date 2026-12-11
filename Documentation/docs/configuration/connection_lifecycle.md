@@ -124,7 +124,9 @@ When the .NET host stops (e.g. `Ctrl+C`, `SIGTERM`, rolling deployment), the fol
 
 CarrotMQ waits for every in-flight handler to finish before closing channels. No acknowledged message is left mid-processing by the library itself.
 
-A publish that is still waiting when its channel is closed (for a confirm or for the channel to reopen) fails with `ObjectDisposedException`. The broker may still have received the message. While the broker is unreachable, a publish waiting for the channel to reopen fails as soon as the connection starts closing, so it cannot hold up the shutdown, and a consumer start still waiting to declare its topology stops with `OperationCanceledException`. A call to `IBrokerConnection.ConnectAsync` still waiting for the connection to open, or still retrying the first connect, fails with `ObjectDisposedException`.
+A publish that is still waiting when its channel is closed (for a confirm or for the channel to reopen) fails with `ObjectDisposedException`. The broker may still have received the message. While the broker is unreachable, a publish waiting for the channel to reopen fails as soon as the connection starts closing, so it cannot hold up the shutdown, and a consumer start still waiting to declare its topology stops with `OperationCanceledException`. A call to `IBrokerConnection.ConnectAsync` still waiting for the connection to open, or still retrying the first connect, fails with `ObjectDisposedException`. When the host stops while the consumers are still being started, `CarrotService` cancels the start instead of waiting for the `ShutdownTimeout`.
+
+Declaring, deleting, binding and checking queues and exchanges on an `ICarrotChannel` also waits while the channel is closed. Pass a `CancellationToken` to bound that wait; when it fires, the call throws `OperationCanceledException`.
 
 ### Hard deadline — host `ShutdownTimeout`
 

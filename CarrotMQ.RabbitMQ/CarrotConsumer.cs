@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
@@ -61,7 +61,7 @@ internal sealed class CarrotConsumer : IAsyncDisposable
         _messageProcessingTimeout = _queueConfig.ConsumerConfiguration.MessageProcessingTimeout;
     }
 
-    public async Task InitializeAsync()
+    public async Task InitializeAsync(CancellationToken token = default)
     {
         Debug.Assert(!_disposed, $"{nameof(CarrotConsumer)} must not be disposed.");
         _logger.LogInformation(
@@ -72,10 +72,10 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
         using var scope = await _consumerLock.LockAsync().ConfigureAwait(false);
 
-        await StartAsync().ConfigureAwait(false);
+        await StartAsync(token).ConfigureAwait(false);
     }
 
-    private async Task StartAsync()
+    private async Task StartAsync(CancellationToken token = default)
     {
         Debug.Assert(_consumerChannel == null, $"{nameof(_consumerChannel)} must be null.");
 
@@ -86,7 +86,7 @@ internal sealed class CarrotConsumer : IAsyncDisposable
         // A dispose that started before the channel existed could not abort its waits.
         if (Volatile.Read(ref _disposing) == 1) (consumerChannel as CarrotChannel)?.AbortReopenWaits();
         consumerChannel.UnregisteredAsync += ConsumerChannelUnregisteredAsync;
-        await consumerChannel.ApplyConfigurations(_queueConfig, _bindingConfigs).ConfigureAwait(false);
+        await consumerChannel.ApplyConfigurations(_queueConfig, _bindingConfigs, token).ConfigureAwait(false);
 
         await consumerChannel.StartConsumingAsync(_queueName, _ackCount, _prefetchCount, ConsumeAsync, _arguments).ConfigureAwait(false);
     }

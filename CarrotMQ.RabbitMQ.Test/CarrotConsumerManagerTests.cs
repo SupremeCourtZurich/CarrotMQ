@@ -94,6 +94,91 @@ public class CarrotConsumerManagerTests
         }
     }
 
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task PublisherChannelStillBeingCreated_StartTokenCancelled_StartStops()
+    {
+        // Arrange
+        _brokerConnection.GetPublisherChannelAsync().Returns(new TaskCompletionSource<IPublisherChannel>().Task);
+        using var cts = new CancellationTokenSource();
+        var start = CreateManagerWithOneExchange().StartConsumingAsync(cts.Token);
+
+        // Act
+        cts.Cancel();
+
+        // Assert
+        var finished = await Task.WhenAny(start, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
+        Assert.AreSame(start, finished, "A cancelled token must end the start.");
+        await Assert.ThrowsAsync<OperationCanceledException>(() => start).ConfigureAwait(false);
+    }
+
+    // The second start takes the lock after ConnectionClosing cancelled the first and before StopConsumingAsync takes it.
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task StartWaitingForTheLock_ConnectionClosing_CancelsItToo()
+    {
+        // Arrange
+        _brokerConnection.GetPublisherChannelAsync().Returns(new TaskCompletionSource<IPublisherChannel>().Task);
+        var manager = CreateManagerWithOneExchange();
+        var firstStart = manager.StartConsumingAsync();
+        var secondStart = manager.StartConsumingAsync();
+
+        // Act
+        var closing = _connectionClosing!(_brokerConnection, EventArgs.Empty);
+
+        // Assert
+        var finished = await Task.WhenAny(closing, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
+        Assert.AreSame(closing, finished, "ConnectionClosing must not wait for a start that got the lock after it began.");
+        await Assert.ThrowsAsync<OperationCanceledException>(() => firstStart).ConfigureAwait(false);
+        await Assert.ThrowsAsync<OperationCanceledException>(() => secondStart).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task DeclaringExchanges_ConnectionClosing_CancelsTheDeclare()
+    {
+        // Arrange
+        var publisherChannel = Substitute.For<IPublisherChannel>();
+        var declareToken = CancellationToken.None;
+        publisherChannel.DeclareExchangesAsync(Arg.Any<ExchangeCollection>(), Arg.Do<CancellationToken>(t => declareToken = t))
+            .Returns(ci => Task.Delay(Timeout.Infinite, ci.Arg<CancellationToken>()));
+        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(publisherChannel));
+        var start = CreateManagerWithOneExchange().StartConsumingAsync();
+
+        // Act
+        await _connectionClosing!(_brokerConnection, EventArgs.Empty).ConfigureAwait(false);
+
+        // Assert
+        Assert.IsTrue(declareToken.IsCancellationRequested, "The declare must be cancelled, not left waiting in the background.");
+        await Assert.ThrowsAsync<OperationCanceledException>(() => start).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task DeclaringConsumerQueue_ConnectionClosing_CancelsTheDeclare()
+    {
+        // Arrange
+        var consumerChannel = Substitute.For<IConsumerChannel>();
+        var applyToken = CancellationToken.None;
+        consumerChannel.ApplyConfigurations(
+                Arg.Any<QueueConfiguration>(),
+                Arg.Any<IList<BindingConfiguration>>(),
+                Arg.Do<CancellationToken>(t => applyToken = t))
+            .Returns(ci => Task.Delay(Timeout.Infinite, ci.Arg<CancellationToken>()));
+        _brokerConnection.CreateConsumerChannelAsync().Returns(Task.FromResult(consumerChannel));
+        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(Substitute.For<IPublisherChannel>()));
+        var start = CreateManagerWithOneConsumer().StartConsumingAsync();
+
+        // Act
+        var closing = _connectionClosing!(_brokerConnection, EventArgs.Empty);
+
+        // Assert
+        var finished = await Task.WhenAny(closing, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
+        Assert.AreSame(closing, finished, "ConnectionClosing must not wait for a queue declare it could cancel.");
+        Assert.IsTrue(applyToken.IsCancellationRequested, "The queue declare must be cancelled, not left waiting in the background.");
+        await Assert.ThrowsAsync<OperationCanceledException>(() => start).ConfigureAwait(false);
+    }
+
     // BrokerConnection.CloseAsync ends the ConnectAsync wait inside CreateConsumerChannelAsync before it raises ConnectionClosing.
     [TestMethod]
     [Timeout(15_000)]

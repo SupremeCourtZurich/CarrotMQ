@@ -28,6 +28,7 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
     private readonly IMessageDistributor _messageDistributor;
 
     private readonly QueueCollection _queueCollection;
+    private bool _closing;
     private CancellationTokenSource? _starting;
 
     public CarrotConsumerManager(
@@ -58,8 +59,16 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
     private async Task ConnectionClosing(object sender, EventArgs e)
     {
         // A start waiting for a closed channel holds the lock StopConsumingAsync needs.
-        CancelStart();
-        await StopConsumingAsync().ConfigureAwait(false);
+        Volatile.Write(ref _closing, true);
+        try
+        {
+            CancelStart();
+            await StopConsumingAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _closing, false);
+        }
     }
 
     private void CancelStart()
@@ -75,14 +84,16 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
     }
 
     /// <inheritdoc />
-    /// <exception cref="OperationCanceledException">The connection started closing before the consumers were started.</exception>
-    public async Task StartConsumingAsync()
+    public async Task StartConsumingAsync(CancellationToken cancellationToken = default)
     {
-        using var lockInstance = await _consumerLock.LockAsync().ConfigureAwait(false);
+        using var lockInstance = await _consumerLock.LockAsync(cancellationToken).ConfigureAwait(false);
 
         if (_consumers.Count > 0) return;
 
-        using var starting = new CancellationTokenSource();
+        // A start that got the lock while the connection closes was not there to be cancelled.
+        if (Volatile.Read(ref _closing)) throw new OperationCanceledException("The connection is closing.");
+
+        using var starting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         Volatile.Write(ref _starting, starting);
         try
         {
@@ -99,7 +110,7 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
         _logger.LogDebug("Starting consumers...");
 
         var publisherChannel = await CancellableWait.WaitAsync(_brokerConnection.GetPublisherChannelAsync(), token).ConfigureAwait(false);
-        await CancellableWait.WaitAsync(publisherChannel.DeclareExchangesAsync(_exchangeCollection), token).ConfigureAwait(false);
+        await CancellableWait.WaitAsync(publisherChannel.DeclareExchangesAsync(_exchangeCollection, token), token).ConfigureAwait(false);
 
         foreach (var queueConsumerConfig in _queueCollection.GetQueueConfigurations())
         {
@@ -117,11 +128,11 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
                     _carrotTracingOptions);
                 _consumers.Add(carrotConsumer);
 
-                await CancellableWait.WaitAsync(carrotConsumer.InitializeAsync(), token).ConfigureAwait(false);
+                await CancellableWait.WaitAsync(carrotConsumer.InitializeAsync(token), token).ConfigureAwait(false);
             }
             else
             {
-                await CancellableWait.WaitAsync(publisherChannel.ApplyConfigurations(queueConsumerConfig, bindingsForCurrentQueue), token)
+                await CancellableWait.WaitAsync(publisherChannel.ApplyConfigurations(queueConsumerConfig, bindingsForCurrentQueue, token), token)
                     .ConfigureAwait(false);
             }
         }

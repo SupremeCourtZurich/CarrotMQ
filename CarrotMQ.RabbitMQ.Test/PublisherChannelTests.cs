@@ -1,5 +1,6 @@
 ﻿using CarrotMQ.Core;
 using CarrotMQ.Core.Protocol;
+using CarrotMQ.RabbitMQ.Configuration.Queues;
 using CarrotMQ.RabbitMQ.Connectivity;
 using CarrotMQ.RabbitMQ.Serialization;
 using CarrotMQ.RabbitMQ.Test.Helper;
@@ -462,6 +463,62 @@ public class PublisherChannelTests
         await _channel.PublishAsync(new CarrotMessage(header, string.Empty), CancellationToken.None);
 
         Assert.AreEqual(appId.ToString(), _basicProperties.AppId);
+    }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task BrokerUnreachable_DeclareExchangeTokenCancelled_StopsWaiting()
+    {
+        // Arrange
+        await MakeBrokerUnreachableAsync().ConfigureAwait(false);
+        using var cts = new CancellationTokenSource();
+        var declare = _channel.DeclareExchangeAsync("exchange", "fanout", true, false, cancellationToken: cts.Token);
+
+        // Act
+        cts.Cancel();
+
+        // Assert
+        await AssertStopsWithOperationCanceledAsync(declare).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task BrokerUnreachable_CheckQueueTokenCancelled_StopsWaiting()
+    {
+        // Arrange
+        await MakeBrokerUnreachableAsync().ConfigureAwait(false);
+        using var cts = new CancellationTokenSource();
+        var check = _channel.CheckQueueAsync("queue", cts.Token);
+
+        // Act
+        cts.Cancel();
+
+        // Assert
+        await AssertStopsWithOperationCanceledAsync(check).ConfigureAwait(false);
+    }
+
+    [TestMethod]
+    [Timeout(10_000)]
+    public async Task BrokerUnreachable_ApplyConfigurationsTokenCancelled_StopsWaiting()
+    {
+        // Arrange
+        await MakeBrokerUnreachableAsync().ConfigureAwait(false);
+        using var cts = new CancellationTokenSource();
+        var queue = new QueueConfiguration { QueueName = "queue", DeclareQueue = true };
+        var apply = _channel.ApplyConfigurations(queue, [], cts.Token);
+
+        // Act
+        cts.Cancel();
+
+        // Assert
+        await AssertStopsWithOperationCanceledAsync(apply).ConfigureAwait(false);
+    }
+
+    private static async Task AssertStopsWithOperationCanceledAsync(Task call)
+    {
+        var finished = await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
+        Assert.AreSame(call, finished, "A cancelled token must end the wait for the closed channel.");
+        await Assert.ThrowsAsync<OperationCanceledException>(() => call).ConfigureAwait(false);
     }
 
     [TestMethod]
