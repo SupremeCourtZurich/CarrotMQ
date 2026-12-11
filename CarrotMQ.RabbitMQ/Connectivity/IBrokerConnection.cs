@@ -67,7 +67,10 @@ public interface IBrokerConnection : IAsyncDisposable
     /// This method waits until the RabbitMQ connection is open. If the connection is not open,
     /// it sleeps for the specified network recovery interval plus an additional delay before checking again.
     /// </remarks>
-    /// <exception cref="ObjectDisposedException">Thrown if the broker connection has been disposed.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown if the broker connection has been disposed, or if <see cref="CloseAsync" /> was called while this method waited for
+    /// the connection to open.
+    /// </exception>
     /// <exception cref="BrokerUnreachableException">Thrown when the broker is unreachable, and the connection cannot be established.</exception>
     Task<IConnection> ConnectAsync();
 

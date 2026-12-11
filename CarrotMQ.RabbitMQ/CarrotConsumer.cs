@@ -60,7 +60,7 @@ internal sealed class CarrotConsumer : IAsyncDisposable
         _messageProcessingTimeout = _queueConfig.ConsumerConfiguration.MessageProcessingTimeout;
     }
 
-    public async Task InitializeAsync()
+    public async Task InitializeAsync(CancellationToken token = default)
     {
         Debug.Assert(!_disposed, $"{nameof(CarrotConsumer)} must not be disposed.");
         _logger.LogInformation(
@@ -71,20 +71,21 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
         using var scope = await _consumerLock.LockAsync().ConfigureAwait(false);
 
-        await StartAsync().ConfigureAwait(false);
+        await StartAsync(token).ConfigureAwait(false);
     }
 
-    private async Task StartAsync()
+    private async Task StartAsync(CancellationToken token = default)
     {
         Debug.Assert(_consumerChannel == null, $"{nameof(_consumerChannel)} must be null.");
 
         if (_disposed) return;
 
-        _consumerChannel = await _brokerConnection.CreateConsumerChannelAsync().ConfigureAwait(false);
-        _consumerChannel.UnregisteredAsync += ConsumerChannelUnregisteredAsync;
-        await _consumerChannel.ApplyConfigurations(_queueConfig, _bindingConfigs).ConfigureAwait(false);
+        var consumerChannel = await _brokerConnection.CreateConsumerChannelAsync().ConfigureAwait(false);
+        _consumerChannel = consumerChannel;
+        consumerChannel.UnregisteredAsync += ConsumerChannelUnregisteredAsync;
+        await consumerChannel.ApplyConfigurations(_queueConfig, _bindingConfigs, token).ConfigureAwait(false);
 
-        await _consumerChannel.StartConsumingAsync(_queueName, _ackCount, _prefetchCount, ConsumeAsync, _arguments).ConfigureAwait(false);
+        await consumerChannel.StartConsumingAsync(_queueName, _ackCount, _prefetchCount, ConsumeAsync, _arguments).ConfigureAwait(false);
     }
 
     private async Task ConsumerChannelUnregisteredAsync(object sender, EventArgs eventArgs)
@@ -166,7 +167,8 @@ internal sealed class CarrotConsumer : IAsyncDisposable
 
         if (!_disposed)
         {
-            await StopAsync().ConfigureAwait(false);
+            // A start that failed before its channel existed left nothing to stop.
+            if (_consumerChannel != null) await StopAsync().ConfigureAwait(false);
 
             _disposed = true;
         }
