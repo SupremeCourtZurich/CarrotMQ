@@ -1,14 +1,18 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using CarrotMQ.Core.Configuration;
 using CarrotMQ.Core.Dto;
 using CarrotMQ.Core.Dto.Internals;
 using CarrotMQ.Core.EndPoints;
 using CarrotMQ.Core.MessageProcessing;
 using CarrotMQ.Core.Protocol;
 using CarrotMQ.Core.Serialization;
+using CarrotMQ.Core.Telemetry;
+using Microsoft.Extensions.Options;
 
 namespace CarrotMQ.Core.MessageSending;
 
@@ -17,15 +21,18 @@ internal class CarrotMessageBuilder : ICarrotMessageBuilder
     private readonly IEnumerable<IMessageEnricher> _messageEnrichers;
     private readonly IRoutingKeyResolver _routingKeyResolver;
     private readonly ICarrotSerializer _serializer;
+    private readonly CarrotTracingOptions _tracingOptions;
 
     public CarrotMessageBuilder(
         IEnumerable<IMessageEnricher> messageEnrichers,
         ICarrotSerializer serializer,
-        IRoutingKeyResolver routingKeyResolver)
+        IRoutingKeyResolver routingKeyResolver,
+        IOptions<CarrotTracingOptions>? tracingOptions = null)
     {
         _messageEnrichers = messageEnrichers;
         _serializer = serializer;
         _routingKeyResolver = routingKeyResolver;
+        _tracingOptions = tracingOptions?.Value ?? new CarrotTracingOptions();
     }
 
     public async Task<CarrotMessage> BuildCarrotMessageAsync<TEvent, TExchangeEndPoint>(
@@ -192,6 +199,10 @@ internal class CarrotMessageBuilder : ICarrotMessageBuilder
             ReplyRoutingKey = replyEndPoint.RoutingKey,
             IncludeRequestPayloadInResponse = replyEndPoint.IncludeRequestPayloadInResponse
         };
+
+        // Stamps the building caller's trace context and baggage; a later publish keeps them.
+        if (Activity.Current is { } current) CarrotActivityFactory.StampTraceContext(header, current);
+        if (_tracingOptions.PropagateBaggage) CarrotActivityFactory.StampBaggage(header);
 
         string messagePayload = _serializer.Serialize(request);
 

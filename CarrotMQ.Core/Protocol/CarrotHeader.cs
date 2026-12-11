@@ -43,12 +43,31 @@ public sealed class CarrotHeader
     /// <summary>
     /// OpenTelemetry trace id. Format is based on a W3C standard.
     /// </summary>
+    /// <remarks>Still written and read for peers that do not know <see cref="TraceParent" />.</remarks>
+    [Obsolete("Use TraceParent. Still sent and read for older peers; removed from the public API in the next major version.")]
     public string? TraceId { get; set; }
 
     /// <summary>
     /// OpenTelemetry span id. Format is based on a W3C standard.
     /// </summary>
+    /// <remarks>Still written and read for peers that do not know <see cref="TraceParent" />.</remarks>
+    [Obsolete("Use TraceParent. Still sent and read for older peers; removed from the public API in the next major version.")]
     public string? SpanId { get; set; }
+
+    /// <summary>
+    /// W3C Trace Context <c>traceparent</c> of the sending span, including its sampling decision.
+    /// </summary>
+    public string? TraceParent { get; set; }
+
+    /// <summary>
+    /// W3C Trace Context <c>tracestate</c> of the sending span.
+    /// </summary>
+    public string? TraceState { get; set; }
+
+    /// <summary>
+    /// W3C <c>baggage</c> of the sender, as sent on the wire.
+    /// </summary>
+    public string? Baggage { get; set; }
 
     /// <summary>
     /// Timestamp indicating when the message was created.

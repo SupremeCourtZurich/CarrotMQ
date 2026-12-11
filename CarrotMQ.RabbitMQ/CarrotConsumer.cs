@@ -13,6 +13,7 @@ using CarrotMQ.RabbitMQ.Configuration.Queues;
 using CarrotMQ.RabbitMQ.Connectivity;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OtelBaggage = OpenTelemetry.Baggage;
 
 namespace CarrotMQ.RabbitMQ;
 
@@ -111,17 +112,19 @@ internal sealed class CarrotConsumer : IAsyncDisposable
     private async Task<DeliveryStatus> ConsumeAsync(CarrotMessage message)
     {
         var deliveryStatus = DeliveryStatus.Reject;
-        var messageId = Guid.Empty;
         long? startTime = null;
+        IDisposable? scope = null;
+        Activity? activity = null;
+        var callerBaggage = OtelBaggage.Current;
         try
         {
             startTime = _metricsRecorder.StartConsuming();
 
             _metricsRecorder.RecordMessageType(message.Header.CalledMethod);
 
-            using var scope = _logger.BeginScope(message);
+            scope = _logger.BeginScope(message);
 
-            using var activity = CarrotActivityFactory.CreateConsumerActivity(
+            activity = CarrotActivityFactory.CreateConsumerActivity(
                 message.Header,
                 _brokerConnection.ServiceName,
                 _brokerConnection.VHost,
@@ -134,10 +137,12 @@ internal sealed class CarrotConsumer : IAsyncDisposable
         }
         catch (Exception ex)
         {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            activity?.AddException(ex);
             _logger.LogError(
                 ex,
                 "Unhandled exception while consuming message {MessageId}; Exchange:{Exchange}, RoutingKey:{RoutingKey}",
-                messageId,
+                message.Header.MessageId,
                 message.Header.Exchange,
                 message.Header.RoutingKey);
         }
@@ -152,9 +157,16 @@ internal sealed class CarrotConsumer : IAsyncDisposable
                 _logger.LogWarning(
                     ex,
                     "Unhandled exception while delivering acknowledgement for message {MessageId}; Exchange:{Exchange}, RoutingKey:{RoutingKey}",
-                    messageId,
+                    message.Header.MessageId,
                     message.Header.Exchange,
                     message.Header.RoutingKey);
+            }
+            finally
+            {
+                activity?.Dispose();
+                scope?.Dispose();
+                // Baggage.Current can live in a holder shared with the dispatcher; put the caller's value back.
+                OtelBaggage.Current = callerBaggage;
             }
         }
 

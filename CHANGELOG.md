@@ -9,8 +9,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `PublishFailedException` with a `Reason` (`PublishFailureReason.Unknown`, `PublishFailureReason.Unreachable`), so a
   caller can tell an unreachable broker from a failed message.
 - `RetryLimitExceededException` derives from `PublishFailedException`; its `Reason` is the cause of the last attempt.
+- `CarrotHeader.TraceParent` and `CarrotHeader.TraceState` carry the sender's W3C trace context, sampling decision
+  included. They are stamped when the message is built, so a message published later keeps the request's context.
+- W3C baggage propagation: `CarrotHeader.Baggage` carries the union of `Activity.Baggage` and
+  `OpenTelemetry.Baggage.Current`, which the consumer restores into both for its handler. It is turned off with
+  `CarrotTracingOptions.PropagateBaggage = false`.
+- `traceparent`, `tracestate` and `baggage` are written to the AMQP message headers for consumers that are not CarrotMQ.
+- `CarrotMQ.Core` depends on `OpenTelemetry.Api` (1.15.3).
+
+### Deprecated
+- `CarrotHeader.TraceId` and `CarrotHeader.SpanId`: use `TraceParent`. They are still sent and read, so peers on
+  older versions keep their trace continuity; they leave the public API in the next major version.
 
 ### Fixed
+- Producer and consumer spans follow the sender's sampling decision; the consumer no longer forces the parent to
+  *sampled*. A host with ratio sampling now sees fewer CarrotMQ spans, as unsampled requests stay unsampled.
+- An unhandled exception while consuming is logged inside the consumer span and the message's log scope, with the
+  real message id (previously `Guid.Empty`), and marks the span `Error`.
+- A message with a malformed trace id is consumed under a new trace instead of being rejected.
+- A message published without a sampled producer span carries the ambient trace context instead of none.
+- A message sent under a non-W3C (hierarchical) activity carries no trace context instead of all-zero ids. .NET
+  Framework uses hierarchical ids unless the OpenTelemetry SDK or the host switches to W3C.
 - The message TTL and the caller's `CancellationToken` are honoured while waiting for the first connection, the
   channel lock and a publisher-confirm slot.
 - No connection within `InitialConnectionTimeout` throws `PublishFailedException` with `Reason = Unreachable`.
@@ -52,10 +71,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A publish with publisher confirms that is still waiting for a `MaxConcurrentConfirms` slot or a confirm when its
   channel is disposed (e.g. at host shutdown) throws `ObjectDisposedException`; before, it waited until its TTL or
   `CancellationToken` ended it, or forever without either.
+- `CarrotMQ.RabbitMQ` no longer depends on `Microsoft.Extensions.Hosting` (only on
+  `Microsoft.Extensions.Options.ConfigurationExtensions`), which removes the host's configuration, logging and file
+  provider packages from the dependency graph. Apps that used `Host.CreateApplicationBuilder`, `LoggerFactory` and the
+  like only through CarrotMQ must reference `Microsoft.Extensions.Hosting` themselves.
+- Baggage is propagated by default: the sender's `Activity.Baggage` and `OpenTelemetry.Baggage.Current` are written
+  into every message and its AMQP headers (so into the broker and dead-letter queues), and the consumer replaces
+  `Baggage.Current` with the message's baggage while the handler runs. `CarrotActivityFactory.CreateConsumerActivity`
+  does the replacing, emptying `Baggage.Current` when the header has no baggage; direct callers restore the previous
+  value when the message is done.
+- Producer and consumer spans follow the sender's sampling decision: with a parent-based ratio sampler, CarrotMQ spans
+  of unsampled requests are no longer recorded.
 
 **Action:** replace `catch (TaskCanceledException)` with `catch (OperationCanceledException)` and
 `catch (AlreadyClosedException)` with `catch (PublishFailedException)`; implementations of `IResponseSender` add the
 `CancellationToken` parameter and publish within it; handle `ObjectDisposedException` where a publish can outlive the
 host; recompile against the new `ICarrotChannel` and `ICarrotConsumerManager` signatures (implementations add the
-`CancellationToken` parameter); pass a TTL or token to confirm publishes that must outlast the retry time; retry topology calls and publishes without
-confirms that may run while a channel is being reopened.
+`CancellationToken` parameter); pass a TTL or token to confirm publishes that must outlast the retry time; retry
+topology calls and publishes without confirms that may run while a channel is being reopened; apps that fail to build
+after the update add a `Microsoft.Extensions.Hosting` package reference; apps that keep secrets or personal data in
+baggage set `CarrotTracingOptions.PropagateBaggage = false`.

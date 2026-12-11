@@ -51,6 +51,8 @@
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
+        <!-- 1.15.3 is the first release without GHSA-g94r-2vxg-569j; 1.21+ needs DiagnosticSource 11 (no net8.0/net9.0). -->
+        <PackageReference Include="OpenTelemetry.Api" Version="1.15.3" />
         <PackageReference Include="System.Text.Json" Version="$(DotNetLibrariesVersion)" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
     </ItemGroup>
 
