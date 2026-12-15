@@ -113,6 +113,8 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
         await CancellableWait.WaitAsync(publisherChannel.DeclareExchangesAsync(_exchangeCollection, token), token).ConfigureAwait(false);
 
         var started = new List<CarrotConsumer>();
+        CarrotConsumer? pending = null;
+        Task? pendingStart = null;
         try
         {
             foreach (var queueConsumerConfig in _queueCollection.GetQueueConfigurations())
@@ -131,8 +133,11 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
                         _carrotTracingOptions);
                     _consumers.Add(carrotConsumer);
 
-                    await CancellableWait.WaitAsync(carrotConsumer.InitializeAsync(token), token).ConfigureAwait(false);
+                    pending = carrotConsumer;
+                    pendingStart = carrotConsumer.InitializeAsync(token);
+                    await CancellableWait.WaitAsync(pendingStart, token).ConfigureAwait(false);
                     started.Add(carrotConsumer);
+                    pending = null;
                 }
                 else
                 {
@@ -143,17 +148,32 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            // The consumer still starting holds its own lock; the connection close disposes it.
             foreach (var consumer in started)
             {
                 await consumer.DisposeAsync().ConfigureAwait(false);
                 _consumers.Remove(consumer);
             }
 
+            // The consumer still starting holds its own lock: it is disposed once its start ends.
+            if (pending != null) _ = DisposeAfterStartAsync(pending, pendingStart!);
+
             throw;
         }
 
         _logger.LogDebug("Consumers started.");
+    }
+
+    private async Task DisposeAfterStartAsync(CarrotConsumer consumer, Task start)
+    {
+        await Task.WhenAny(start).ConfigureAwait(false);
+        try
+        {
+            await consumer.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not stop a consumer whose start was cancelled.");
+        }
     }
 
     public async Task StopConsumingAsync()

@@ -176,6 +176,45 @@ public class CarrotConsumerManagerTests
         await startedChannel.Received(1).DisposeAsync().ConfigureAwait(false);
     }
 
+    // A consumer whose start the host abandoned must not keep consuming once it subscribed.
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task SecondConsumerStillSubscribing_StartTokenCancelled_StopsItOnceSubscribed()
+    {
+        // Arrange
+        var firstChannel = Substitute.For<IConsumerChannel>();
+        var secondChannel = Substitute.For<IConsumerChannel>();
+        var subscribeRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var subscribed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondDisposed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        secondChannel.StartConsumingAsync(default!, default, default, default!, default)
+            .ReturnsForAnyArgs(_ =>
+            {
+                subscribeRequested.TrySetResult(true);
+                return subscribed.Task;
+            });
+        secondChannel.DisposeAsync()
+            .Returns(_ =>
+            {
+                secondDisposed.TrySetResult(true);
+                return default(ValueTask);
+            });
+        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(Substitute.For<IPublisherChannel>()));
+        _brokerConnection.CreateConsumerChannelAsync().Returns(Task.FromResult(firstChannel), Task.FromResult(secondChannel));
+        using var cts = new CancellationTokenSource();
+        var start = CreateManagerWithTwoConsumers().StartConsumingAsync(cts.Token);
+        await subscribeRequested.Task.ConfigureAwait(false);
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => start).ConfigureAwait(false);
+
+        // Act
+        subscribed.TrySetResult(true);
+
+        // Assert
+        var finished = await Task.WhenAny(secondDisposed.Task, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
+        Assert.AreSame(secondDisposed.Task, finished, "A consumer that subscribed after its start was abandoned must be stopped.");
+    }
+
     private CarrotConsumerManager CreateManagerWithOneExchange()
     {
         var bindings = new BindingCollection();

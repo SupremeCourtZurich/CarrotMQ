@@ -19,10 +19,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Publisher confirms: after the RabbitMQ client recovers a channel by itself, or after a send fails mid-publish,
   confirms are matched to the right messages again. A message sent on a closed channel is republished once the
   channel is open, instead of using up its `RetryLimit` while the channel is closed.
-- A publish, or a declare, delete, bind or check call, on a channel known to be closed fails at once instead of being
-  handed to the closed channel, which the RabbitMQ client could still send after the channel's close.
-- Publishes and topology calls no longer wait for the channel lock while CarrotMQ retries reopening the channel during
-  an outage.
 - Closing the connection no longer hangs while the broker is unreachable: consumers still being started stop,
   publishes with confirms waiting for a channel to reopen fail, and `IBrokerConnection.ConnectAsync` calls still
   waiting for the connection throw `ObjectDisposedException`.
@@ -35,6 +31,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `IPublisherChannel` alike. It no longer throws `TaskCanceledException`.
 - A publish without publisher confirms on a closed channel throws `PublishFailedException` (no longer RabbitMQ's
   `AlreadyClosedException`, which is now the `InnerException`).
+- A publish without publisher confirms, or a declare, delete, bind or check call on `ICarrotChannel`, on a channel
+  known to be closed fails at once (`PublishFailedException` or `AlreadyClosedException`) instead of waiting while
+  CarrotMQ reopens the channel; a check right after another check returned `false` can throw `AlreadyClosedException`.
 - A publish with publisher confirms whose `CancellationToken` cannot be cancelled (no TTL, no token) stops retrying
   after (`RetryLimit` + 1) × (`RetryIntervalInMs` + `RepublishEvaluationIntervalInMs`) ms, about 111 s by default,
   time with the channel closed included, and throws `RetryLimitExceededException`; before, it waited for a closed
@@ -58,4 +57,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 `catch (AlreadyClosedException)` with `catch (PublishFailedException)`; implementations of `IResponseSender` add the
 `CancellationToken` parameter and publish within it; handle `ObjectDisposedException` where a publish can outlive the
 host; recompile against the new `ICarrotChannel` and `ICarrotConsumerManager` signatures (implementations add the
-`CancellationToken` parameter); pass a TTL or token to confirm publishes that must outlast the retry time.
+`CancellationToken` parameter); pass a TTL or token to confirm publishes that must outlast the retry time; retry topology calls and publishes without
+confirms that may run while a channel is being reopened.

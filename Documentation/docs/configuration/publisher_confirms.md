@@ -105,7 +105,7 @@ A publish waits for the connection to recover, whether or not the process has co
 | The caller's `CancellationToken` is cancelled | `OperationCanceledException` | Same as for the TTL |
 | No TTL and no cancellable `CancellationToken`: the retry time, (`RetryLimit` + 1) × (`RetryIntervalInMs` + `RepublishEvaluationIntervalInMs`) ms (about 111 s by default), passes, closed time included | `RetryLimitExceededException` | The cause of the last attempt: `Unreachable` after a lost connection |
 
-Events have no TTL by default: without a TTL or a `CancellationToken`, a publish waits until the broker is back. A request waits for its reply at most for its TTL, or, without a positive TTL, until its `CancellationToken` is cancelled (at most 5 seconds when it has none); a reply that does not arrive in time also ends with `OperationCanceledException`, without an inner `PublishFailedException`.
+Events have no TTL by default: without a TTL or a cancellable `CancellationToken`, a publish with publisher confirms waits for the broker for at most the retry time above (about 111 s by default) and then throws `RetryLimitExceededException`. A request waits for its reply at most for its TTL, or, without a positive TTL, until its `CancellationToken` is cancelled (at most 5 seconds when it has none); a reply that does not arrive in time also ends with `OperationCanceledException`, without an inner `PublishFailedException`.
 
 Handle these exceptions in publishing code to implement application-level fallback logic:
 
