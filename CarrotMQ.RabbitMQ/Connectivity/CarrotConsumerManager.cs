@@ -113,8 +113,7 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
         await CancellableWait.WaitAsync(publisherChannel.DeclareExchangesAsync(_exchangeCollection, token), token).ConfigureAwait(false);
 
         var started = new List<CarrotConsumer>();
-        CarrotConsumer? pending = null;
-        Task? pendingStart = null;
+        (CarrotConsumer Consumer, Task Start)? pending = null;
         try
         {
             foreach (var queueConsumerConfig in _queueCollection.GetQueueConfigurations())
@@ -133,9 +132,9 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
                         _carrotTracingOptions);
                     _consumers.Add(carrotConsumer);
 
-                    pending = carrotConsumer;
-                    pendingStart = carrotConsumer.InitializeAsync(token);
-                    await CancellableWait.WaitAsync(pendingStart, token).ConfigureAwait(false);
+                    var start = carrotConsumer.InitializeAsync(token);
+                    pending = (carrotConsumer, start);
+                    await CancellableWait.WaitAsync(start, token).ConfigureAwait(false);
                     started.Add(carrotConsumer);
                     pending = null;
                 }
@@ -155,7 +154,7 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
             }
 
             // The consumer still starting holds its own lock: it is disposed once its start ends.
-            if (pending != null) _ = DisposeAfterStartAsync(pending, pendingStart!);
+            if (pending is { } abandoned) _ = DisposeAfterStartAsync(abandoned.Consumer, abandoned.Start);
 
             throw;
         }
