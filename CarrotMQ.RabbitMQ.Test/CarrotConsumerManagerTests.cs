@@ -215,6 +215,104 @@ public class CarrotConsumerManagerTests
         Assert.AreSame(secondDisposed.Task, finished, "A consumer that subscribed after its start was abandoned must be stopped.");
     }
 
+    // A started consumer whose stop fails must not leave the abandoned one for StopConsumingAsync.
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task FirstConsumerStopFails_StartTokenCancelled_ConnectionClosingCompletes()
+    {
+        // Arrange
+        var startedChannel = Substitute.For<IConsumerChannel>();
+        startedChannel.StopConsumingAsync().Returns(Task.FromException(new InvalidOperationException("Stop failed.")));
+        var secondRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(Substitute.For<IPublisherChannel>()));
+        _brokerConnection.CreateConsumerChannelAsync()
+            .Returns(
+                _ => Task.FromResult(startedChannel),
+                _ =>
+                {
+                    secondRequested.TrySetResult(true);
+                    return new TaskCompletionSource<IConsumerChannel>().Task;
+                });
+        var manager = CreateManagerWithTwoConsumers();
+        using var cts = new CancellationTokenSource();
+        var start = manager.StartConsumingAsync(cts.Token);
+        await secondRequested.Task.ConfigureAwait(false);
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => start).ConfigureAwait(false);
+
+        // Act
+        var closing = _connectionClosing!(_brokerConnection, EventArgs.Empty);
+
+        // Assert
+        var finished = await Task.WhenAny(closing, Task.Delay(TimeSpan.FromSeconds(3))).ConfigureAwait(false);
+        Assert.AreSame(closing, finished, "ConnectionClosing must not wait for a consumer whose start was abandoned.");
+    }
+
+    // A started consumer whose stop failed must not keep the next start from starting every consumer.
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task FirstConsumerStopFails_StartTokenCancelled_NextStartStartsBothConsumers()
+    {
+        // Arrange
+        var startedChannel = Substitute.For<IConsumerChannel>();
+        startedChannel.StopConsumingAsync().Returns(Task.FromException(new InvalidOperationException("Stop failed.")));
+        var restartedChannel = Substitute.For<IConsumerChannel>();
+        var secondRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(Substitute.For<IPublisherChannel>()));
+        _brokerConnection.CreateConsumerChannelAsync()
+            .Returns(
+                _ => Task.FromResult(startedChannel),
+                _ =>
+                {
+                    secondRequested.TrySetResult(true);
+                    return new TaskCompletionSource<IConsumerChannel>().Task;
+                },
+                _ => Task.FromResult(restartedChannel));
+        var manager = CreateManagerWithTwoConsumers();
+        using var cts = new CancellationTokenSource();
+        var start = manager.StartConsumingAsync(cts.Token);
+        await secondRequested.Task.ConfigureAwait(false);
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => start).ConfigureAwait(false);
+
+        // Act
+        await manager.StartConsumingAsync().ConfigureAwait(false);
+
+        // Assert
+        await restartedChannel.ReceivedWithAnyArgs(2).StartConsumingAsync(default!, default, default, default!, default).ConfigureAwait(false);
+    }
+
+    // A cancelled start must leave the manager startable again.
+    [TestMethod]
+    [Timeout(15_000)]
+    public async Task ConsumerStillWaiting_StartTokenCancelled_NextStartStartsTheConsumer()
+    {
+        // Arrange
+        var channel = Substitute.For<IConsumerChannel>();
+        var firstRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _brokerConnection.GetPublisherChannelAsync().Returns(Task.FromResult(Substitute.For<IPublisherChannel>()));
+        _brokerConnection.CreateConsumerChannelAsync()
+            .Returns(
+                _ =>
+                {
+                    firstRequested.TrySetResult(true);
+                    return new TaskCompletionSource<IConsumerChannel>().Task;
+                },
+                _ => Task.FromResult(channel));
+        var manager = CreateManagerWithOneConsumer();
+        using var cts = new CancellationTokenSource();
+        var start = manager.StartConsumingAsync(cts.Token);
+        await firstRequested.Task.ConfigureAwait(false);
+        cts.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => start).ConfigureAwait(false);
+
+        // Act
+        await manager.StartConsumingAsync().ConfigureAwait(false);
+
+        // Assert
+        await channel.ReceivedWithAnyArgs(1).StartConsumingAsync(default!, default, default, default!, default).ConfigureAwait(false);
+    }
+
     private CarrotConsumerManager CreateManagerWithOneExchange()
     {
         var bindings = new BindingCollection();

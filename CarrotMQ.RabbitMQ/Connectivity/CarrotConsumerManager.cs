@@ -147,15 +147,22 @@ internal class CarrotConsumerManager : ICarrotConsumerManager
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            foreach (var consumer in started)
-            {
-                await consumer.DisposeAsync().ConfigureAwait(false);
-                _consumers.Remove(consumer);
-            }
-
             // The consumer still starting holds its own lock: it is disposed once its start ends.
             if (pending is { } abandoned) _ = DisposeAfterStartAsync(abandoned.Consumer, abandoned.Start);
 
+            foreach (var consumer in started)
+            {
+                try
+                {
+                    await consumer.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not stop a consumer whose start was cancelled.");
+                }
+            }
+
+            _consumers.Clear();
             throw;
         }
 

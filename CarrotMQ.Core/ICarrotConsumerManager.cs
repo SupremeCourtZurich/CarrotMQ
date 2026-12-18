@@ -17,6 +17,7 @@ public interface ICarrotConsumerManager
     /// <paramref name="cancellationToken" /> was cancelled, or the connection started closing, before the consumers were
     /// started.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">The connection was closed while the start waited for it to open.</exception>
     Task StartConsumingAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
