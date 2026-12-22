@@ -10,10 +10,12 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-        <PackageReference Include="Docfx.App" Version="2.81.0" />
+        <PackageReference Include="Docfx.App" Version="2.82.0" />
         <PackageReference Include="Microsoft.CodeAnalysis.Workspaces.MSBuild" Version="5.9.0" />
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.9.0" />
-        <PackageReference Include="meziantou.analyzer" Version="3.0.325">
+        <!-- Lifts Docfx's transitive 18.1.0 (GHSA-r5w3-c3gf-w53h). -->
+        <PackageReference Include="YamlDotNet" Version="18.1.2" />
+        <PackageReference Include="meziantou.analyzer" Version="3.0.359">
 		  <PrivateAssets>all</PrivateAssets>
 		  <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
 		</PackageReference>

@@ -152,4 +152,43 @@ All spans belong to the activity source named `CarrotMQ.ActivitySource` (`Names.
 | Publishing a message | `ActivityKind.Producer` | `header.CalledMethod` (the message type key) | `carrotmq.service_name`, `carrotmq.v_host` |
 | Consuming a message | `ActivityKind.Consumer` | `header.CalledMethod` (the message type key) | `carrotmq.remote_service_name`, `carrotmq.service_name`, `carrotmq.v_host` |
 
-Trace context (`TraceId`, `SpanId`) is propagated via the `CarrotHeader` embedded in each message, enabling correlation across service boundaries without any additional configuration.
+The consumer span is marked `Error` and records the exception when message processing throws an unhandled exception.
+
+### Trace Context and Baggage Propagation
+
+Each message carries the sender's context in the `CarrotHeader` embedded in its body, so traces continue across
+service boundaries without any additional configuration:
+
+| Header property | Content |
+|---|---|
+| `TraceParent` | W3C [`traceparent`](https://www.w3.org/TR/trace-context/#traceparent-header) of the sending span, including its sampling decision |
+| `TraceState` | W3C [`tracestate`](https://www.w3.org/TR/trace-context/#tracestate-header) of the sending span |
+| `Baggage` | W3C [`baggage`](https://www.w3.org/TR/baggage/) of the sender |
+| `TraceId`, `SpanId` | Deprecated. Still sent and read, so producers and consumers on older CarrotMQ versions stay connected |
+
+- **Sampling.** Producer and consumer spans are parented to the sender's context and follow its sampling decision:
+  with a parent-based sampler, a request that was not sampled stays unsampled downstream.
+- **When the context is captured.** It is stamped when the message is built, from `Activity.Current`, so a message
+  published later (for example from an outbox) keeps the context of the request that created it. On publish, the
+  producer span replaces it with its own context.
+- **Baggage.** On send, CarrotMQ collects the entries of `Activity.Current` (`Activity.Baggage`) and of
+  `OpenTelemetry.Baggage.Current`; on a key conflict the OpenTelemetry value wins. On consume, the baggage is added to
+  the consumer span and set as `Baggage.Current` for the handler, so instrumented outgoing calls (for example
+  `HttpClient`) forward it. Set `CarrotTracingOptions.PropagateBaggage` to `false` to turn it off.
+  Baggage reaches every consumer and is stored with the message in the broker and in dead-letter queues, so it must
+  not contain secrets.
+  Each consumed message gets its own baggage, also when messages are processed concurrently
+  (`ConsumerDispatchConcurrency` > 1); the handler's baggage does not leak to other messages or to the host.
+  A message is stamped with the baggage of the flow that builds it, also when it is published later, for example from
+  an outbox; a message built without baggage is stamped with an empty value and stays without baggage. Only a header
+  that was never stamped (built by hand, or stored by a CarrotMQ version without baggage support) picks up the
+  baggage of the publishing flow.
+- **Legacy activity ids.** Only W3C activities are propagated. Under a hierarchical (`Request-Id`) activity, which has
+  no W3C trace id, a message carries no trace context and the consumer starts a new trace. .NET Framework uses
+  hierarchical ids by default; the OpenTelemetry SDK switches the process to W3C. A .NET Framework host without the
+  SDK sets `Activity.DefaultIdFormat = ActivityIdFormat.W3C` at startup.
+- **AMQP headers.** `traceparent`, `tracestate` and `baggage` are also written to the AMQP message headers, so
+  consumers that do not read the CarrotMQ body (other clients, other languages, broker tooling) can continue the
+  trace. CarrotMQ consumers read the body. If you also listen to RabbitMQ.Client's own activity sources
+  (`RabbitMQ.Client.*`), listen to `CarrotMQ.ActivitySource` too: RabbitMQ.Client then overwrites these AMQP headers
+  with its publish span, and only the CarrotMQ producer span makes that span part of the sender's trace.

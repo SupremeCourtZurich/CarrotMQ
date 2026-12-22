@@ -471,4 +471,49 @@ public class PublisherChannelTests
             MakeBrokerReachable();
         }
     }
+
+    [TestMethod]
+    public async Task BasicProperties_Headers_carry_the_trace_context_and_baggage()
+    {
+        // Arrange
+        var header = new CarrotHeader
+        {
+            TraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            TraceState = "congo=t61rcWkgMzE",
+            Baggage = "tenant=zh"
+        };
+
+        // Act
+        await _channel.PublishAsync(new CarrotMessage(header, string.Empty), CancellationToken.None);
+
+        // Assert
+        Assert.IsNotNull(_basicProperties.Headers);
+        Assert.AreEqual(header.TraceParent, _basicProperties.Headers["traceparent"]);
+        Assert.AreEqual(header.TraceState, _basicProperties.Headers["tracestate"]);
+        Assert.AreEqual(header.Baggage, _basicProperties.Headers["baggage"]);
+    }
+
+    [TestMethod]
+    public async Task BasicProperties_Headers_omit_empty_values()
+    {
+        // Arrange
+        var header = new CarrotHeader { TraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" };
+
+        // Act
+        await _channel.PublishAsync(new CarrotMessage(header, string.Empty), CancellationToken.None);
+
+        // Assert
+        Assert.IsNotNull(_basicProperties.Headers);
+        CollectionAssert.AreEquivalent(new[] { "traceparent" }, _basicProperties.Headers.Keys.ToArray());
+    }
+
+    [TestMethod]
+    public async Task BasicProperties_Headers_are_null_without_trace_context()
+    {
+        // Act
+        await _channel.PublishAsync(new CarrotMessage(new CarrotHeader(), string.Empty), CancellationToken.None);
+
+        // Assert
+        Assert.IsNull(_basicProperties.Headers);
+    }
 }

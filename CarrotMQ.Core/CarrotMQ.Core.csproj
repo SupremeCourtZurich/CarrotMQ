@@ -33,16 +33,16 @@
     </PropertyGroup>
 
     <PropertyGroup>
-        <DotNetLibrariesVersion>11.0.0</DotNetLibrariesVersion>
+        <DotNetLibrariesVersion>11.0.1</DotNetLibrariesVersion>
     </PropertyGroup>
 
     <!-- Microsoft.Extensions.* 11.x drops net8.0/net9.0, so those use 10.x. -->
     <PropertyGroup Condition="'$(TargetFramework)' == 'net8.0' Or '$(TargetFramework)' == 'net9.0'">
-        <DotNetLibrariesVersion>10.0.15</DotNetLibrariesVersion>
+        <DotNetLibrariesVersion>10.0.16</DotNetLibrariesVersion>
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="meziantou.analyzer" Version="3.0.325">
+        <PackageReference Include="meziantou.analyzer" Version="3.0.359">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
@@ -51,6 +51,8 @@
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
+        <!-- 1.15.3 is the first release without GHSA-g94r-2vxg-569j; 1.21+ needs DiagnosticSource 11 (no net8.0/net9.0). -->
+        <PackageReference Include="OpenTelemetry.Api" Version="1.15.3" />
         <PackageReference Include="System.Text.Json" Version="$(DotNetLibrariesVersion)" Condition="'$(TargetFramework)' == 'netstandard2.0'" />
     </ItemGroup>
 

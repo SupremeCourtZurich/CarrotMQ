@@ -17,6 +17,13 @@ CarrotMQ is split into two packages:
 dotnet add package CarrotMQ.RabbitMQ
 ```
 
+`CarrotMQ.RabbitMQ` does not bring the .NET Generic Host. ASP.NET Core apps already have it; a console or worker
+service that calls `Host.CreateApplicationBuilder` also needs:
+
+```bash
+dotnet add package Microsoft.Extensions.Hosting
+```
+
 For a shared DTO/contracts project that does **not** need a RabbitMQ connection:
 
 ```bash

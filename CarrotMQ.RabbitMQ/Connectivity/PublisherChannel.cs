@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -92,9 +93,29 @@ internal class PublisherChannel : CarrotChannel, IPublisherChannel
             MessageId = header.MessageId.ToString(),
             Timestamp = new AmqpTimestamp(unixTime),
             Type = nameof(CarrotMessage),
-            AppId = header.ServiceInstanceId.ToString()
+            AppId = header.ServiceInstanceId.ToString(),
+            Headers = CreateTraceHeaders(header)
         };
 
         return basicProperties;
+    }
+
+    // Copies the body's trace context to the AMQP headers for consumers that do not read the CarrotMQ body.
+    private static Dictionary<string, object?>? CreateTraceHeaders(CarrotHeader header)
+    {
+        Dictionary<string, object?>? headers = null;
+        Add("traceparent", header.TraceParent);
+        Add("tracestate", header.TraceState);
+        Add("baggage", header.Baggage);
+
+        return headers;
+
+        void Add(string key, string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return;
+
+            headers ??= new Dictionary<string, object?>(StringComparer.Ordinal);
+            headers[key] = value;
+        }
     }
 }
