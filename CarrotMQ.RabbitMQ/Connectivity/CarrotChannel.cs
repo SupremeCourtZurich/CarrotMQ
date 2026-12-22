@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 using CarrotMQ.Core.Common;
 using CarrotMQ.Core.Configuration;
@@ -31,6 +32,8 @@ internal class CarrotChannel : ICarrotChannel
         ProtocolSerializer = protocolSerializer;
         Logger = loggerFactory.CreateLogger<CarrotChannel>();
     }
+
+    private int _recoveryRunning;
 
     protected IProtocolSerializer ProtocolSerializer { get; }
 
@@ -69,6 +72,32 @@ internal class CarrotChannel : ICarrotChannel
         TransportErrorReceived?.Invoke(this, e);
     }
 
+    /// <summary>
+    /// Why the channel is closed: <see cref="LastShutdownReason" />, or a library close when the channel was never opened.
+    /// </summary>
+    protected ShutdownEventArgs CloseReason =>
+        LastShutdownReason ?? new ShutdownEventArgs(ShutdownInitiator.Library, 0, "The channel is not open.");
+
+    /// <summary>
+    /// Acquires <see cref="ChannelLock" /> for a call on the open channel.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The channel was disposed.</exception>
+    /// <exception cref="AlreadyClosedException">The channel is closed; the call is not handed to it.</exception>
+    protected async Task<IDisposable> LockOpenChannelAsync(CancellationToken token = default)
+    {
+        var scope = await ChannelLock.LockAsync(token).ConfigureAwait(false);
+        if (IsDisposed)
+        {
+            scope.Dispose();
+            throw new ObjectDisposedException(nameof(CarrotChannel));
+        }
+
+        if (IsOpen) return scope;
+
+        scope.Dispose();
+        throw new AlreadyClosedException(CloseReason);
+    }
+
     /// <inheritdoc />
     public virtual async ValueTask DisposeAsync()
     {
@@ -88,7 +117,8 @@ internal class CarrotChannel : ICarrotChannel
         bool durable,
         bool exclusive,
         bool autoDelete,
-        IDictionary<string, object?>? arguments = null)
+        IDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default)
     {
         Logger.LogInformation(
             "Declaring queue {QueueName} durable:{Durable} exclusive:{Exclusive} autodelete:{Autodelete}",
@@ -97,35 +127,36 @@ internal class CarrotChannel : ICarrotChannel
             exclusive,
             autoDelete);
 
-        using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
 
-        var declareOk = await Channel!.QueueDeclareAsync(queueName, durable, exclusive, autoDelete, arguments).ConfigureAwait(false);
+        var declareOk = await Channel!.QueueDeclareAsync(queueName, durable, exclusive, autoDelete, arguments, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
 
         Logger.LogInformation("Queue {QueueName} declared.", declareOk.QueueName);
     }
 
     /// <inheritdoc />
-    public async Task ApplyConfigurations(QueueConfiguration queueConfig, IList<BindingConfiguration> bindings)
+    public async Task ApplyConfigurations(QueueConfiguration queueConfig, IList<BindingConfiguration> bindings, CancellationToken cancellationToken = default)
     {
         if (queueConfig.DeclareQueue)
         {
-            await DeclareQueueAsync(queueConfig.QueueName, queueConfig.Durable, queueConfig.Exclusive, queueConfig.AutoDelete, queueConfig.Arguments)
+            await DeclareQueueAsync(queueConfig.QueueName, queueConfig.Durable, queueConfig.Exclusive, queueConfig.AutoDelete, queueConfig.Arguments, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         foreach (var binding in bindings)
         {
-            await BindQueueAsync(queueConfig.QueueName, binding.Exchange, binding.RoutingKey).ConfigureAwait(false);
+            await BindQueueAsync(queueConfig.QueueName, binding.Exchange, binding.RoutingKey, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
     }
 
     /// <inheritdoc />
-    public async Task DeleteQueueAsync(string queueName)
+    public async Task DeleteQueueAsync(string queueName, CancellationToken cancellationToken = default)
     {
         Logger.LogInformation("Delete queue {QueueName}", queueName);
 
-        using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
-        await Channel!.QueueDeleteAsync(queueName).ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        await Channel!.QueueDeleteAsync(queueName, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -134,29 +165,32 @@ internal class CarrotChannel : ICarrotChannel
         string exchangeType,
         bool durable,
         bool autoDelete,
-        IDictionary<string, object?>? arguments = null)
+        IDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default)
     {
         Logger.LogInformation("Declaring exchange {ExchangeName}", exchangeName);
 
-        using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
-        await Channel!.ExchangeDeclareAsync(exchangeName, exchangeType, durable, autoDelete, arguments).ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        await Channel!.ExchangeDeclareAsync(exchangeName, exchangeType, durable, autoDelete, arguments, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
     }
 
-    public async Task DeclareExchangesAsync(ExchangeCollection exchangeCollection)
+    public async Task DeclareExchangesAsync(ExchangeCollection exchangeCollection, CancellationToken cancellationToken = default)
     {
         foreach (var exchange in exchangeCollection.GetExchangeConfigurations())
         {
-            await DeclareExchangeAsync(exchange.Name, exchange.Type, exchange.Durable, exchange.AutoDelete, exchange.Arguments).ConfigureAwait(false);
+            await DeclareExchangeAsync(exchange.Name, exchange.Type, exchange.Durable, exchange.AutoDelete, exchange.Arguments, cancellationToken)
+                .ConfigureAwait(false);
         }
     }
 
     /// <inheritdoc />
-    public async Task DeleteExchangeAsync(string exchangeName, bool ifUnused = false)
+    public async Task DeleteExchangeAsync(string exchangeName, bool ifUnused = false, CancellationToken cancellationToken = default)
     {
         Logger.LogInformation("Delete exchange {ExchangeName}", exchangeName);
 
-        using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
-        await Channel!.ExchangeDeleteAsync(exchangeName, ifUnused).ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        await Channel!.ExchangeDeleteAsync(exchangeName, ifUnused, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -164,7 +198,8 @@ internal class CarrotChannel : ICarrotChannel
         string queueName,
         string exchange,
         string routingKey,
-        IDictionary<string, object?>? arguments = null)
+        IDictionary<string, object?>? arguments = null,
+        CancellationToken cancellationToken = default)
     {
         Logger.LogInformation(
             "Declaring binding from exchange {Exchange} to queue {QueueName} with bindingKey {RoutingKey}",
@@ -172,16 +207,16 @@ internal class CarrotChannel : ICarrotChannel
             queueName,
             routingKey);
 
-        using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
-        await Channel!.QueueBindAsync(queueName, exchange, routingKey, arguments).ConfigureAwait(false);
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
+        await Channel!.QueueBindAsync(queueName, exchange, routingKey, arguments, cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
-    public async Task<bool> CheckQueueAsync(string queueName)
+    public async Task<bool> CheckQueueAsync(string queueName, CancellationToken cancellationToken = default)
     {
         Logger.LogDebug("Checking queue {QueueName}", queueName);
 
-        var queueExists = await CheckEntityAsync(async () => await Channel!.QueueDeclarePassiveAsync(queueName).ConfigureAwait(false))
+        var queueExists = await CheckEntityAsync(async () => await Channel!.QueueDeclarePassiveAsync(queueName, cancellationToken).ConfigureAwait(false), cancellationToken)
             .ConfigureAwait(false);
 
         Logger.LogDebug("Queue {QueueName} exists = {QueueExists}", queueName, queueExists);
@@ -190,11 +225,11 @@ internal class CarrotChannel : ICarrotChannel
     }
 
     /// <inheritdoc />
-    public async Task<bool> CheckExchangeAsync(string exchangeName)
+    public async Task<bool> CheckExchangeAsync(string exchangeName, CancellationToken cancellationToken = default)
     {
         Logger.LogDebug("check exchange {ExchangeName}", exchangeName);
 
-        var exchangeExists = await CheckEntityAsync(async () => await Channel!.ExchangeDeclarePassiveAsync(exchangeName).ConfigureAwait(false))
+        var exchangeExists = await CheckEntityAsync(async () => await Channel!.ExchangeDeclarePassiveAsync(exchangeName, cancellationToken).ConfigureAwait(false), cancellationToken)
             .ConfigureAwait(false);
 
         Logger.LogDebug("Exchange {ExchangeName} exists = {ExchangeExists}", exchangeName, exchangeExists);
@@ -287,22 +322,38 @@ internal class CarrotChannel : ICarrotChannel
         //     Declaring an existing queue/exchange with non-matching properties
 
 #pragma warning disable MA0134
+        if (Interlocked.CompareExchange(ref _recoveryRunning, 1, 0) != 0) return Task.CompletedTask;
+
         Task.Run(async () =>
         {
-            using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
-
-            while (IsClosed)
+            // The lock is released between attempts, so dispose and waiting publishes are not blocked by an outage.
+            while (true)
             {
-                try
+                using (await ChannelLock.LockAsync().ConfigureAwait(false))
                 {
-                    await EnsureOrRecoverChannelAsync().ConfigureAwait(false);
+                    if (IsDisposed || !IsClosed)
+                    {
+                        Volatile.Write(ref _recoveryRunning, 0);
+
+                        // A close between the check and the reset started no loop: this one takes it over.
+                        if (IsDisposed || !IsClosed || Interlocked.CompareExchange(ref _recoveryRunning, 1, 0) != 0) return;
+
+                        continue;
+                    }
+
+                    try
+                    {
+                        await EnsureOrRecoverChannelAsync().ConfigureAwait(false);
+
+                        continue;
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.LogWarning(ex, "AMQP channel recovery failed -> retry");
+                    }
                 }
-                catch (Exception ex)
-                {
-                    Logger.LogWarning(ex, "AMQP channel recovery failed -> retry");
-                    await Task.Delay(_networkRecoveryInterval)
-                        .ConfigureAwait(false); // Avoid floading RabbitMQ when something is wrong
-                }
+
+                await Task.Delay(_networkRecoveryInterval).ConfigureAwait(false); // Avoid floading RabbitMQ when something is wrong
             }
         });
 #pragma warning restore MA0134
@@ -324,28 +375,26 @@ internal class CarrotChannel : ICarrotChannel
         Logger.LogDebug("Channel recovered");
     }
 
-    private async Task<bool> CheckEntityAsync(Func<Task> checkEntity)
+    private async Task<bool> CheckEntityAsync(Func<Task> checkEntity, CancellationToken cancellationToken)
     {
-        var entityExists = false;
+        // Outside the try: a 404 that closed the channel earlier says nothing about this entity.
+        using var scope = await LockOpenChannelAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            using var scope = await ChannelLock.LockAsync().ConfigureAwait(false);
             await checkEntity().ConfigureAwait(false);
 
-            entityExists = true;
+            return true;
+        }
+        catch (OperationInterruptedException e) when (e.ShutdownReason?.ReplyCode == 404)
+        {
+            // The broker closes the channel with 404 NOT_FOUND: the entity does not exist.
+            return false;
         }
         catch (OperationInterruptedException e)
         {
-            // channel is closed -> ChannelShutdown event
-            // throw all except 404 NOT_FOUND = entity does not exist
-            if (e.ShutdownReason?.ReplyCode != 404)
-            {
-                Logger.LogDebug(e, "Could not check entity");
+            Logger.LogDebug(e, "Could not check entity");
 
-                throw;
-            }
+            throw;
         }
-
-        return entityExists;
     }
 }

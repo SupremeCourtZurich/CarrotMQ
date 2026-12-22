@@ -47,14 +47,19 @@ internal static class PublishFailure
 
     /// <summary>
     /// The reason for a publish whose token fired on a channel: <see cref="PublishFailureReason.Unreachable" /> while the
-    /// connection is down or missing, or while the channel is closed and no other cause is known; otherwise
-    /// <paramref name="lastFailure" />.
+    /// connection is down or missing, or while the channel is closed by a lost connection or for an unknown cause;
+    /// otherwise <paramref name="lastFailure" />.
     /// </summary>
-    public static PublishFailureReason ReasonAtCancellation(IConnection? connection, bool channelOpen, PublishFailureReason lastFailure)
+    public static PublishFailureReason ReasonAtCancellation(
+        IConnection? connection,
+        bool channelOpen,
+        ShutdownEventArgs? lastClose,
+        PublishFailureReason lastFailure)
     {
         var reason = ReasonAtCancellation(connection, lastFailure);
+        if (channelOpen || reason != PublishFailureReason.Unknown) return reason;
 
-        return !channelOpen && reason == PublishFailureReason.Unknown ? PublishFailureReason.Unreachable : reason;
+        return lastClose == null ? PublishFailureReason.Unreachable : ReasonOf(lastClose);
     }
 
     public static OperationCanceledException Cancelled(CarrotHeader header, PublishFailureReason reason, OperationCanceledException cancellation, CancellationToken token)
@@ -88,10 +93,18 @@ internal static class PublishFailure
 
     public static RetryLimitExceededException RetryLimitExceeded(PublisherConfirmMessage message, uint retryLimit)
     {
+        return RetryLimitExceeded(message, $"No publisher confirm after {retryLimit} retries.");
+    }
+
+    public static RetryLimitExceededException RetryTimeExceeded(PublisherConfirmMessage message, double retryTimeInMs)
+    {
+        return RetryLimitExceeded(message, $"No publisher confirm within {retryTimeInMs} ms.");
+    }
+
+    private static RetryLimitExceededException RetryLimitExceeded(PublisherConfirmMessage message, string text)
+    {
         var lastClose = (message.LastFailure as OperationInterruptedException)?.ShutdownReason;
-        var text = lastClose == null
-            ? $"No publisher confirm after {retryLimit} retries."
-            : $"No publisher confirm after {retryLimit} retries. Last close: {lastClose.ReplyCode} {lastClose.ReplyText}";
+        if (lastClose != null) text += $" Last close: {lastClose.ReplyCode} {lastClose.ReplyText}";
 
         return new RetryLimitExceededException(text, message.LastFailureReason, message.LastFailure);
     }

@@ -36,6 +36,11 @@ internal sealed class PublisherConfirmMessage
     public DateTimeOffset PublishedAt { get; set; }
 
     /// <summary>
+    /// When retrying ends for a message whose token cannot be cancelled; <c>null</c> when the token bounds it.
+    /// </summary>
+    public DateTimeOffset? RetryDeadline { get; set; }
+
+    /// <summary>
     /// Byte array representing the payload of the message.
     /// </summary>
     public byte[] Payload { get; }

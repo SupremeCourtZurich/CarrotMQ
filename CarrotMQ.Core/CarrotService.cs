@@ -23,7 +23,7 @@ public sealed class CarrotService : BackgroundService
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await _carrotConsumerManager.StartConsumingAsync().ConfigureAwait(false);
+        await _carrotConsumerManager.StartConsumingAsync(stoppingToken).ConfigureAwait(false);
         try
         {
             await Task.Delay(Timeout.Infinite, stoppingToken).ConfigureAwait(false);
