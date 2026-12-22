@@ -67,6 +67,10 @@ public sealed class CarrotHeader
     /// <summary>
     /// W3C <c>baggage</c> of the sender, as sent on the wire.
     /// </summary>
+    /// <remarks>
+    /// Empty when the message was built without baggage; <c>null</c> when it was never stamped, in which case the
+    /// publish fills it from the publishing flow.
+    /// </remarks>
     public string? Baggage { get; set; }
 
     /// <summary>

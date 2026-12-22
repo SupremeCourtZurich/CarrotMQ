@@ -300,6 +300,22 @@ public sealed class CarrotActivityFactoryTest
     }
 
     [TestMethod]
+    public void Producer_keeps_empty_header_baggage_instead_of_the_ambient_baggage()
+    {
+        // Arrange
+        OtelBaggage.Current = OtelBaggage.Create(new Dictionary<string, string> { ["tenant"] = "publisher" });
+        var header = new CarrotHeader { Baggage = string.Empty };
+
+        // Act
+        using var activity = CreateProducerActivity(header);
+
+        // Assert
+        Assert.AreEqual(string.Empty, header.Baggage);
+        Assert.IsNotNull(activity);
+        Assert.IsNull(activity.GetBaggageItem("tenant"));
+    }
+
+    [TestMethod]
     public void Producer_stamps_no_baggage_when_propagation_is_disabled()
     {
         // Arrange

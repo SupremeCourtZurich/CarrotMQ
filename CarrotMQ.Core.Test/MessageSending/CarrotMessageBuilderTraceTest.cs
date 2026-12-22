@@ -3,6 +3,7 @@ using CarrotMQ.Core.Configuration;
 using CarrotMQ.Core.Dto;
 using CarrotMQ.Core.MessageProcessing;
 using CarrotMQ.Core.MessageSending;
+using CarrotMQ.Core.Protocol;
 using CarrotMQ.Core.Serialization;
 using CarrotMQ.Core.Test.Helper;
 using CarrotMQ.Core.Test.Telemetry;
@@ -90,6 +91,34 @@ public sealed class CarrotMessageBuilderTraceTest
 
         // Assert
         Assert.AreEqual("tenant=zh", message.Header.Baggage);
+    }
+
+    [TestMethod]
+    public async Task Build_stamps_empty_baggage_without_ambient_baggage()
+    {
+        // Arrange
+        var builder = CreateBuilder();
+
+        // Act
+        var message = await builder.BuildCarrotMessageAsync(_event, null, null, CancellationToken.None);
+
+        // Assert
+        Assert.AreEqual(string.Empty, message.Header.Baggage);
+    }
+
+    [TestMethod]
+    public async Task Build_keeps_empty_baggage_through_a_serializer_round_trip()
+    {
+        // Arrange
+        var serializer = new DefaultCarrotSerializer();
+        var message = await CreateBuilder().BuildCarrotMessageAsync(_event, null, null, CancellationToken.None);
+
+        // Act
+        var stored = serializer.Deserialize<CarrotMessage>(serializer.Serialize(message));
+
+        // Assert
+        Assert.IsNotNull(stored);
+        Assert.AreEqual(string.Empty, stored.Header.Baggage);
     }
 
     [TestMethod]

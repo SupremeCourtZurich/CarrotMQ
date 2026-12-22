@@ -177,12 +177,12 @@ service boundaries without any additional configuration:
   `HttpClient`) forward it. Set `CarrotTracingOptions.PropagateBaggage` to `false` to turn it off.
   Baggage reaches every consumer and is stored with the message in the broker and in dead-letter queues, so it must
   not contain secrets.
-  Known limitation: if the host sets `Baggage.Current` before consuming starts and processes several messages
-  concurrently (`ConsumerDispatchConcurrency` > 1), overlapping messages share OpenTelemetry's baggage holder, so a
-  handler can see another message's baggage, and the last message's baggage can stay visible to other code sharing
-  that holder. The same setup also affects messages published later, for example from an outbox: a message built
-  without baggage picks up the baggage of the publishing flow. Avoid setting `Baggage.Current` in a host's startup
-  flow.
+  Each consumed message gets its own baggage, also when messages are processed concurrently
+  (`ConsumerDispatchConcurrency` > 1); the handler's baggage does not leak to other messages or to the host.
+  A message is stamped with the baggage of the flow that builds it, also when it is published later, for example from
+  an outbox; a message built without baggage is stamped with an empty value and stays without baggage. Only a header
+  that was never stamped (built by hand, or stored by a CarrotMQ version without baggage support) picks up the
+  baggage of the publishing flow.
 - **Legacy activity ids.** Only W3C activities are propagated. Under a hierarchical (`Request-Id`) activity, which has
   no W3C trace id, a message carries no trace context and the consumer starts a new trace. .NET Framework uses
   hierarchical ids by default; the OpenTelemetry SDK switches the process to W3C. A .NET Framework host without the

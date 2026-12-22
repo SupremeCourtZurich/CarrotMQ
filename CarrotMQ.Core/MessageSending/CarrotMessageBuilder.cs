@@ -202,7 +202,12 @@ internal class CarrotMessageBuilder : ICarrotMessageBuilder
 
         // Stamps the building caller's trace context and baggage; a later publish keeps them.
         if (Activity.Current is { } current) CarrotActivityFactory.StampTraceContext(header, current);
-        if (_tracingOptions.PropagateBaggage) CarrotActivityFactory.StampBaggage(header);
+        if (_tracingOptions.PropagateBaggage)
+        {
+            CarrotActivityFactory.StampBaggage(header);
+            // Empty, not null: a later publish must not fill it from the publishing flow.
+            header.Baggage ??= string.Empty;
+        }
 
         string messagePayload = _serializer.Serialize(request);
 

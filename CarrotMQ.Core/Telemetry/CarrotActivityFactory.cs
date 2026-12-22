@@ -76,8 +76,9 @@ public static class CarrotActivityFactory
     /// <summary>
     /// Creates a new Producer tracing activity and stamps its trace context into <paramref name="header" />.
     /// Without an activity, the ambient <see cref="Activity.Current" /> is stamped unless the header already carries a
-    /// <see cref="CarrotHeader.TraceParent" />. When <see cref="CarrotTracingOptions.PropagateBaggage" /> is set, empty
-    /// header baggage is filled from the ambient baggage, and the header's baggage is added to the activity.
+    /// <see cref="CarrotHeader.TraceParent" />. When <see cref="CarrotTracingOptions.PropagateBaggage" /> is set, a
+    /// <c>null</c> header baggage is filled from the ambient baggage (an empty one is kept), and the header's baggage is
+    /// added to the activity.
     /// </summary>
     /// <param name="header">The CarrotMQ header containing tracing information.</param>
     /// <param name="serviceName">The name of the service creating the activity.</param>
@@ -91,7 +92,7 @@ public static class CarrotActivityFactory
         IOptions<CarrotTracingOptions> carrotTracingOptions)
     {
         var propagateBaggage = carrotTracingOptions.Value.PropagateBaggage;
-        if (propagateBaggage && string.IsNullOrEmpty(header.Baggage))
+        if (propagateBaggage && header.Baggage is null)
         {
             StampBaggage(header);
         }

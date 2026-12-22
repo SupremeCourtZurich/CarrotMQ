@@ -237,6 +237,62 @@ public class CarrotConsumerTests
         }
     }
 
+    [TestMethod]
+    [Timeout(30_000)]
+    public async Task CarrotConsumer_keeps_each_concurrent_message_baggage_with_a_shared_baggage_holder()
+    {
+        // Arrange
+        var secondStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRead = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? firstSeen = "unset";
+        string? secondSeen = "unset";
+        _messageDistributor.DistributeAsync(
+                Arg.Is<CarrotMessage>(m => string.Equals(m.Header.Baggage, "tenant=zh", StringComparison.Ordinal)),
+                Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                await secondStarted.Task.ConfigureAwait(false);
+                firstSeen = OpenTelemetry.Baggage.GetBaggage("tenant");
+                firstRead.SetResult(true);
+
+                return DeliveryStatus.Ack;
+            });
+        _messageDistributor.DistributeAsync(
+                Arg.Is<CarrotMessage>(m => string.Equals(m.Header.Baggage, "tenant=be", StringComparison.Ordinal)),
+                Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                secondStarted.SetResult(true);
+                await firstRead.Task.ConfigureAwait(false);
+                secondSeen = OpenTelemetry.Baggage.GetBaggage("tenant");
+
+                return DeliveryStatus.Ack;
+            });
+        var consumer = CreateConsumer();
+        await consumer.InitializeAsync().ConfigureAwait(false);
+        // A host that sets Baggage.Current at startup creates the holder the dispatching context shares.
+        OpenTelemetry.Baggage.Current = OpenTelemetry.Baggage.Create(new Dictionary<string, string>(StringComparer.Ordinal) { ["service"] = "host" });
+
+        try
+        {
+            // Act
+            var first = _consumeAsyncFunc(new CarrotMessage(new CarrotHeader { Baggage = "tenant=zh" }, string.Empty));
+            var second = _consumeAsyncFunc(new CarrotMessage(new CarrotHeader { Baggage = "tenant=be" }, string.Empty));
+            await Task.WhenAll(first, second).ConfigureAwait(false);
+
+            // Assert
+            Assert.AreEqual("zh", firstSeen);
+            Assert.AreEqual("be", secondSeen);
+            Assert.IsNull(OpenTelemetry.Baggage.GetBaggage("tenant"));
+            Assert.AreEqual("host", OpenTelemetry.Baggage.GetBaggage("service"));
+        }
+        finally
+        {
+            OpenTelemetry.Baggage.Current = default;
+            await consumer.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
     private static ActivityListener ListenToCarrotActivities()
     {
         var listener = new ActivityListener

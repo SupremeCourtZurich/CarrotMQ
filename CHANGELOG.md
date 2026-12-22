@@ -12,7 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `CarrotHeader.TraceParent` and `CarrotHeader.TraceState` carry the sender's W3C trace context, sampling decision
   included. They are stamped when the message is built, so a message published later keeps the request's context.
 - W3C baggage propagation: `CarrotHeader.Baggage` carries the union of `Activity.Baggage` and
-  `OpenTelemetry.Baggage.Current`, which the consumer restores into both for its handler. It is turned off with
+  `OpenTelemetry.Baggage.Current`, which the consumer restores into both for its handler. It is stamped when the
+  message is built (empty without baggage), so a message published later does not pick up the publisher's baggage;
+  only a header that was never stamped is filled at publish. It is turned off with
   `CarrotTracingOptions.PropagateBaggage = false`.
 - `traceparent`, `tracestate` and `baggage` are written to the AMQP message headers for consumers that are not CarrotMQ.
 - `CarrotMQ.Core` depends on `OpenTelemetry.Api` (1.15.3).
@@ -43,6 +45,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   waiting for the connection throw `ObjectDisposedException`.
 - Stopping the host no longer waits for its `ShutdownTimeout` while the consumers are still being started; the
   consumers that had already started are stopped.
+
+### Security
+- The `netstandard2.0` builds depend on `System.Text.Json` 11.0.1 (was 11.0.0), which fixes the denial-of-service
+  vulnerability CVE-2026-128145 (GHSA-jhxf-6qff-p2jg). The `Microsoft.Extensions.*` dependencies move to 11.0.1 and,
+  on `net8.0`/`net9.0`, to 10.0.16.
 
 ### ⚠ Breaking changes
 - A publish cancelled by its TTL or the caller's token throws `OperationCanceledException` with a

@@ -17,7 +17,8 @@ internal static class W3CBaggage
 
     /// <summary>
     /// Serializes <paramref name="entries" /> into a <c>baggage</c> header value with percent-encoded values.
-    /// Entries with an invalid key or a <c>null</c> value, and entries beyond the size limits, are skipped.
+    /// Entries with an invalid key, a <c>null</c> value or a value that is not valid UTF-16 (an unpaired surrogate),
+    /// and entries beyond the size limits, are skipped.
     /// </summary>
     /// <returns>The header value, or <c>null</c> when no entry was written.</returns>
     public static string? Serialize(IEnumerable<KeyValuePair<string, string?>> entries)
@@ -29,6 +30,7 @@ internal static class W3CBaggage
         {
             if (count == MaxEntries) break;
             if (entry.Value is null || entry.Value.Length > MaxLength || !IsToken(entry.Key)) continue;
+            if (HasUnpairedSurrogate(entry.Value)) continue;
 
             var member = entry.Key + "=" + Uri.EscapeDataString(entry.Value);
             var separatorLength = builder.Length > 0 ? 1 : 0;
@@ -69,6 +71,23 @@ internal static class W3CBaggage
         }
 
         return result;
+    }
+
+    // .NET Framework's Uri.EscapeDataString throws on these; .NET replaces them with U+FFFD.
+    private static bool HasUnpairedSurrogate(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                i++;
+                continue;
+            }
+
+            if (char.IsSurrogate(value[i])) return true;
+        }
+
+        return false;
     }
 
     private static bool IsToken(string? key)

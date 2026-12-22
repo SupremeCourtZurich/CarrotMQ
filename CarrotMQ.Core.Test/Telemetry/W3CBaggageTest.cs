@@ -34,6 +34,19 @@ public sealed class W3CBaggageTest
     }
 
     [TestMethod]
+    public void Serialize_skips_a_value_with_an_unpaired_surrogate()
+    {
+        // Arrange
+        var entries = new[] { Entry("user", "a\uD800"), Entry("ok", "1") };
+
+        // Act
+        var header = W3CBaggage.Serialize(entries);
+
+        // Assert
+        Assert.AreEqual("ok=1", header);
+    }
+
+    [TestMethod]
     public void Serialize_returns_null_without_entries()
     {
         // Act

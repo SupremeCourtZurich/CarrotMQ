@@ -13,12 +13,16 @@ using CarrotMQ.RabbitMQ.Configuration.Queues;
 using CarrotMQ.RabbitMQ.Connectivity;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenTelemetry.Context;
 using OtelBaggage = OpenTelemetry.Baggage;
 
 namespace CarrotMQ.RabbitMQ;
 
 internal sealed class CarrotConsumer : IAsyncDisposable
 {
+    // OpenTelemetry's RuntimeContext slot behind Baggage.Current; reading Baggage.Current registers it.
+    private const string BaggageSlotName = "otel.baggage";
+
     private readonly ushort _ackCount;
     private readonly IDictionary<string, object?> _arguments;
     private readonly IList<BindingConfiguration> _bindingConfigs;
@@ -116,6 +120,7 @@ internal sealed class CarrotConsumer : IAsyncDisposable
         IDisposable? scope = null;
         Activity? activity = null;
         var callerBaggage = OtelBaggage.Current;
+        DetachBaggageHolder();
         try
         {
             startTime = _metricsRecorder.StartConsuming();
@@ -165,12 +170,26 @@ internal sealed class CarrotConsumer : IAsyncDisposable
             {
                 activity?.Dispose();
                 scope?.Dispose();
-                // Baggage.Current can live in a holder shared with the dispatcher; put the caller's value back.
+                // Restores the caller's baggage in case the holder could not be detached.
                 OtelBaggage.Current = callerBaggage;
             }
         }
 
         return deliveryStatus;
+    }
+
+    // Gives this message its own baggage holder: one inherited from the dispatcher is shared by concurrent messages.
+    // The slot name is OpenTelemetry's; an unknown slot layout leaves the shared holder in place.
+    private static void DetachBaggageHolder()
+    {
+        try
+        {
+            RuntimeContext.SetValue(BaggageSlotName, null);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or InvalidCastException)
+        {
+            // Keeps the shared holder.
+        }
     }
 
     public async ValueTask DisposeAsync()

@@ -11,18 +11,18 @@
     </PropertyGroup>
 
     <PropertyGroup>
-        <DotNetLibrariesVersion>11.0.0</DotNetLibrariesVersion>
+        <DotNetLibrariesVersion>11.0.1</DotNetLibrariesVersion>
     </PropertyGroup>
 
     <!-- Microsoft.Extensions.* 11.x drops net8.0/net9.0, so those use 10.x. -->
     <PropertyGroup Condition="'$(TargetFramework)' == 'net8.0' Or '$(TargetFramework)' == 'net9.0'">
-        <DotNetLibrariesVersion>10.0.15</DotNetLibrariesVersion>
+        <DotNetLibrariesVersion>10.0.16</DotNetLibrariesVersion>
     </PropertyGroup>
 
     <ItemGroup>
         <PackageReference Include="Microsoft.Extensions.Hosting" Version="$(DotNetLibrariesVersion)" />
         <PackageReference Include="RabbitMQ.Client" Version="7.2.2" />
-        <PackageReference Include="meziantou.analyzer" Version="3.0.325">
+        <PackageReference Include="meziantou.analyzer" Version="3.0.359">
             <PrivateAssets>all</PrivateAssets>
             <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
